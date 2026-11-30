@@ -2,7 +2,9 @@ using System.Net;
 using System.Text.Json;
 using System.Text;
 using System.Text.RegularExpressions;
+using Jellyfin.Data.Enums;
 using Jellystream;
+using MediaBrowser.Controller.Library;
 
 var count = 0;
 // How many film mirrors must answer for the live gate to pass. Set from what the mirrors actually do;
@@ -1532,6 +1534,91 @@ await RejectAsync(() => opdsSaver.SaveUrlAsync(
     new EbookRecord("u", OpdsCatalog.SourceId, "Dune", [], null, null, null, [], [], null!),
     new EbookFile("EPUB", new Uri("https://standardebooks.org/dune.epub"), null), opdsFolder, null!, default),
     "a file with no catalog address to trust is refused");
+// Read decides the route itself, so that rule is the whole contract: an Archive identifier is
+// fetched from the Archive, a file is only fetched alongside the catalog it came from — and a row
+// with neither has no copy with bytes and must be refused rather than downloaded from nowhere.
+var rowArchive = new EbookRecord("a", "archive", "Dune", [], null, null, 1965, ["dune00fran"], [], "https://archive.org");
+var rowFile = new EbookRecord("o", OpdsCatalog.SourceId, "Dune", [], null, null, null, [],
+    [new EbookFile("EPUB", new Uri("https://standardebooks.org/dune.epub"), null)],
+    "https://standardebooks.org/feeds/atom/new-releases");
+var rowFileNoOrigin = new EbookRecord("o", OpdsCatalog.SourceId, "Dune", [], null, null, null, [],
+    [new EbookFile("EPUB", new Uri("https://standardebooks.org/dune.epub"), null)], null);
+var rowBoth = new EbookRecord("b", "both", "Dune", [], null, null, 1965, ["dune00fran"],
+    [new EbookFile("EPUB", new Uri("https://x.example/dune.epub"), null)], "https://x.example");
+var rowNeither = new EbookRecord("x", "none", "Nothing", [], null, null, null, [], [], null);
+Check(EbooksController.RouteFor(rowArchive) == EbooksController.ReadRoute.Archive,
+    "a row with an Archive identifier takes the Archive route");
+Check(EbooksController.RouteFor(rowFile) == EbooksController.ReadRoute.Origin,
+    "a row with a file and its catalog takes the origin route");
+Check(EbooksController.RouteFor(rowBoth) == EbooksController.ReadRoute.Archive,
+    "an Archive identifier wins when a row carries both");
+Check(EbooksController.RouteFor(rowFileNoOrigin) == EbooksController.ReadRoute.None,
+    "a file with no catalog address to vouch for it is refused");
+Check(EbooksController.RouteFor(rowNeither) == EbooksController.ReadRoute.None,
+    "a row with no copy with bytes is refused");
+
+// The wait has to end. A book Jellyfin never indexes must not leave a reader holding a request
+// open forever, and finding the item must not cost the full wait either.
+var indexed = new MediaBrowser.Controller.Entities.Book { Id = Guid.NewGuid(), Name = "Dune" };
+var (foundId, foundTitle) = await EbooksController.WaitForItemAsync(
+    "/books/Dune (1965).epub", _ => indexed, default, attempts: 3, delayMs: 1);
+Check(foundId == indexed.Id.ToString() && foundTitle == "Dune",
+    "a book the library has indexed comes back with its item id");
+var (missingId, missingTitle) = await EbooksController.WaitForItemAsync(
+    "/books/never.epub", _ => null, default, attempts: 3, delayMs: 1);
+Check(missingId is null && missingTitle is null,
+    "a book the library never indexes gives up instead of waiting forever");
+var lookups = 0;
+var (lateId, _) = await EbooksController.WaitForItemAsync(
+    "/books/late.epub", _ => ++lookups >= 3 ? indexed : null, default, attempts: 5, delayMs: 1);
+Check(lateId == indexed.Id.ToString() && lookups == 3,
+    "the wait ends the moment the item appears");
+var (unsetId, _) = await EbooksController.WaitForItemAsync(
+    "/books/unset.epub", _ => new MediaBrowser.Controller.Entities.Book { Id = Guid.Empty },
+    default, attempts: 2, delayMs: 1);
+Check(unsetId is null, "an item with no id yet is not mistaken for a found one");
+
+// The book search provider answers for books and for nothing else, and never for a parent another
+// provider owns: two providers claiming one hit is how a search box shows the same row twice.
+var ownChannel = Guid.NewGuid();
+var ownFolder = Guid.NewGuid();
+bool Matches(SearchProviderQuery query) => EbookSearch.Matches(query, ownChannel, ownFolder);
+
+Check(Matches(new SearchProviderQuery { SearchTerm = "dune" }),
+    "an unscoped query for a book is answered by the book provider");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "d" }),
+    "a one-letter query is not answered");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "   " }),
+    "a blank query is not answered");
+Check(Matches(new SearchProviderQuery { SearchTerm = "dune", IncludeItemTypes = [BaseItemKind.Book] }),
+    "a query that asks for books explicitly is answered");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "dune", IncludeItemTypes = [BaseItemKind.Movie] }),
+    "a query for films is not answered by the book provider");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "dune", ExcludeItemTypes = [BaseItemKind.Book] }),
+    "a query that excludes books is not answered");
+Check(Matches(new SearchProviderQuery { SearchTerm = "dune", MediaTypes = [MediaType.Book] }),
+    "a query for book media is answered");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "dune", MediaTypes = [MediaType.Video] }),
+    "a query for video media is not answered");
+Check(Matches(new SearchProviderQuery { SearchTerm = "dune", ParentId = ownFolder }),
+    "a query scoped to this provider's own folder is answered");
+Check(!Matches(new SearchProviderQuery { SearchTerm = "dune", ParentId = Guid.NewGuid() }),
+    "a query scoped to another provider's parent is not answered");
+
+// The channel's shelves are its whole contract with a reader: three of them, named as promised,
+// each asking the Archive for a sort it actually supports.
+Check(BookChannel.Shelves.Length == 3, "the Books channel has exactly three shelves");
+Check(BookChannel.Shelves.Select(shelf => shelf.Title).SequenceEqual(["Trending this week", "Popular", "Recently added"]),
+    "the shelves are named and ordered the way the reader was promised");
+Check(BookChannel.Shelves.All(shelf => InternetArchiveCatalog.ShelfSorts.Contains(shelf.Sort)),
+    "every shelf asks the Archive for a sort it supports");
+Check(InternetArchiveCatalog.ShelfSort("date desc") == "date desc",
+    "a sort the Archive supports is used as asked");
+Check(InternetArchiveCatalog.ShelfSort("nonsense") == "week desc",
+    "an unknown sort falls back to trending rather than failing the channel");
+Check(InternetArchiveCatalog.ShelfSort("") == InternetArchiveCatalog.ShelfSorts[0],
+    "an empty sort falls back to trending rather than failing the channel");
+
 Console.WriteLine($"{count} checks passed.");
 
 sealed class SiteFake(string id, IReadOnlyList<SourceTitle> titles, IReadOnlyList<SourceEpisode> episodes, Func<string, IReadOnlyList<ResolvedVideo>> resolve) : IAnimeSource

@@ -43,6 +43,9 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<MusicSaver>();
         services.AddSingleton<BookSaver>();
         services.AddSingleton<OpdsCatalog>();
+        // BookCatalog holds the search and shelf rules rather than the controller: the global
+        // search provider and the Books channel both need them and neither can call a controller.
+        services.AddSingleton<BookCatalog>();
         services.AddHostedService(provider => provider.GetRequiredService<MusicSaver>());
         services.AddSingleton<IAnimeSource, HiAnimeSource>();
         services.AddSingleton<IAnimeSource, AnimeGgSource>();
@@ -54,12 +57,16 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<IChannel, MusicChannel>();
         services.AddSingleton<IChannel, AudiobookChannel>();
         services.AddSingleton<IChannel, PodcastChannel>();
+        services.AddSingleton<IChannel, BookChannel>();
         services.AddSingleton<SearchHistory>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, OnlineSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, FilmSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, MusicSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, BookSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, PodcastSearch>();
+        // The fourth provider, and the first that answers for BaseItemKind.Book: this is what puts
+        // books in Jellyfin's own search box instead of only behind the settings page.
+        services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, EbookSearch>();
         services.AddScoped<ContentAccess>();
         services.AddScoped<ChannelAccessFilter>();
         services.AddScoped<ArtworkAccess>();

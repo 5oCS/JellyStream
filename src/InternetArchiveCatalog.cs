@@ -185,6 +185,48 @@ public sealed class InternetArchiveCatalog(SafeHttp http) : IDisposable
         }, ct);
     }
 
+    // The sorts the channel's shelves use, named so a caller asks for a shelf rather than for an
+    // arbitrary Archive field: a value outside this list falls back to trending instead of failing
+    // the whole channel on a typo.
+    public static readonly string[] ShelfSorts = ["week desc", "downloads desc", "date desc"];
+
+    // A shelf asks for one of those and gets it, or gets trending: an unrecognised sort degrades to
+    // the first shelf rather than failing the whole channel, because a typo in a name should cost a
+    // reader one shelf's ordering and not the Books channel.
+    public static string ShelfSort(string requested)
+    {
+        var index = Array.IndexOf(ShelfSorts, requested);
+        return index >= 0 ? ShelfSorts[index] : ShelfSorts[0];
+    }
+
+    // The Archive's own ranked listings, which is the only popularity signal any of our catalogues
+    // offers — Open Library has no such endpoint, so trending and popular both come from here.
+    //
+    // One endpoint answers all three shelves: `week desc` is what is being read this week (trending),
+    // `downloads desc` what has been read most (popular), `date desc` what was published newest
+    // (recently added). The year window is narrow on purpose but not editorial: an unfiltered
+    // popularity sort ranks scans with impossible dates alongside real books, and dropping those
+    // before ranking is the difference between a shelf and a list of noise.
+    public Task<IReadOnlyList<EbookRecord>> ShelfAsync(string sort, int limit, CancellationToken ct)
+    {
+        sort = ShelfSort(sort);
+        limit = Math.Clamp(limit, 1, 50);
+        return CachedAsync<IReadOnlyList<EbookRecord>>($"ebookshelf/{sort}/{limit}", TimeSpan.FromMinutes(30), async token =>
+        {
+            const string filter = "mediatype:texts AND year:[1900 TO 2026]";
+            var query = "?q=" + Uri.EscapeDataString(filter) + "&" + EbookFields
+                + "&rows=" + limit + "&page=1&output=json&sort[]=" + Uri.EscapeDataString(sort);
+            using var document = await QueryAsync(new Uri(SearchEndpoint, query), token);
+            var root = document.RootElement;
+            if (!root.TryGetProperty("response", out var response) || !response.TryGetProperty("docs", out var docs)
+                || docs.ValueKind != JsonValueKind.Array) return [];
+            var books = new List<EbookRecord>();
+            foreach (var doc in docs.EnumerateArray())
+                if (ParseEbook(doc) is { } book) books.Add(book);
+            return (IReadOnlyList<EbookRecord>)books;
+        }, ct);
+    }
+
     // One item's readable files. Lending items list theirs but will not serve them, so they offer
     // none rather than offering links that end at a login.
     public Task<IReadOnlyList<EbookFile>> FilesAsync(string id, CancellationToken ct)

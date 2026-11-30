@@ -620,7 +620,46 @@
                 : 'Could not download that file. The catalog has to be reachable from this server, and the file has to sit on the catalog\u2019s own address.';
             } finally { save.disabled = !loaded; }
           });
+          // Read is the row's actual purpose: download it, then go where it landed. It posts the row
+          // itself so the server — not this page — decides between the Archive and the catalog's own
+          // address, which is the rule the Save button has always had to know.
+          const read = document.createElement('button');
+          read.type = 'button';
+          read.className = 'raised';
+          read.textContent = 'Read';
+          read.style.marginLeft = '1em';
+          read.disabled = !loaded;
+          read.addEventListener('click', async function () {
+            const status = page.querySelector('#bookSaveStatus');
+            read.disabled = true;
+            save.disabled = true;
+            status.textContent = 'Downloading, then waiting for Jellyfin to index it…';
+            try {
+              const result = await ApiClient.ajax({
+                type: 'POST',
+                url: ApiClient.getUrl('StreamFin/Ebooks/Read'),
+                data: JSON.stringify(book),
+                contentType: 'application/json',
+                dataType: 'json'
+              });
+              if (result.ItemId) {
+                // The item page is as close to the reader as an outside page gets — jellyfin-web
+                // exposes no way to start BookPlayer from plugin configuration — and this hash form
+                // is the one the router builds for its own item links, so the SPA takes it over
+                // without a reload.
+                const here = window.location.href.split('#')[0].split('?')[0];
+                const server = ApiClient.serverId ? ApiClient.serverId() : '';
+                location.assign(here + '#/details?id=' + encodeURIComponent(result.ItemId) +
+                  (server ? '&serverId=' + encodeURIComponent(server) : ''));
+                return;
+              }
+              status.textContent = 'Saved ' + result.File + ', but Jellyfin has not indexed it yet — it appears in the Books library on its next scan.';
+            } catch {
+              status.textContent = 'Could not read that book. An ebook folder has to be set, and the catalog has to be reachable from this server.';
+            } finally { read.disabled = !loaded; save.disabled = !loaded; }
+          });
           row.appendChild(save);
+          row.appendChild(read);
           return row;
         }
         page.querySelector('#bookSearchGo').addEventListener('click', async function () {

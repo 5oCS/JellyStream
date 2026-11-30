@@ -146,12 +146,19 @@ public sealed class BookSaver(SafeHttp http, ILogger<BookSaver> logger)
 
 public sealed record EbookSaveResponse(string File, string Format, long Bytes, int Available);
 
+// What a Read produced: the file as it always reported, plus the library item it became. The item
+// is the point — a download alone leaves the reader with a filename it cannot open, and an item id
+// is the only thing the web client can navigate to. Both item fields are nullable because the scan
+// runs on Jellyfin's own schedule: a file that has not been picked up yet is a real outcome, not a
+// failure, and the caller is told so rather than handed an id that does not exist.
+public sealed record EbookReadResponse(string? ItemId, string? ItemTitle, string File, string Format, long Bytes, int Available);
+
 // Saving a book by its Archive identifier. The catalog supplies the title and year, so the name on
 // disk never comes from whoever asked for it, and a scan is queued so the Books library picks it up.
 [ApiController]
 [Authorize(Policy = Policies.RequiresElevation)]
 [Route("StreamFin/Ebooks")]
-public sealed class EbooksController(BookSaver saver, InternetArchiveCatalog archive, OpenLibraryCatalog openLibrary, OpdsCatalog opds, ILibraryManager library) : ControllerBase
+public sealed class EbooksController(BookSaver saver, BookCatalog catalog, InternetArchiveCatalog archive, ILibraryManager library) : ControllerBase
 {
     // Search the configured book sources in order, so the settings' source list decides which
     // catalogues are asked and in what order. A source that fails is left out rather than failing
@@ -159,80 +166,42 @@ public sealed class EbooksController(BookSaver saver, InternetArchiveCatalog arc
     // Every row keeps its own Source, so a result from Open Library and one from the Archive are
     // told apart without a second round trip.
     //
-    // The rows are interleaved rather than concatenated: asking each catalogue for the page and
-    // then taking one row at a time in order means the order decides which row comes first without
-    // one catalogue filling the page before the next is asked at all. Concatenating would leave
-    // every source after the first unreachable in practice, since Open Library alone will return
-    // twenty-four Dunes.
+    // The interleave rule itself lives in BookCatalog: the global search provider and the Books
+    // channel need exactly this answer and neither can call a controller, and three copies of the
+    // rule would be three chances for them to disagree about what "every configured catalogue"
+    // means. This action is the settings page's view of it, and nothing else.
     [HttpGet("Search")]
     public async Task<ActionResult<IReadOnlyList<EbookRecord>>> Search([FromQuery] string q, CancellationToken ct, [FromQuery] int limit = 24)
     {
         if (string.IsNullOrWhiteSpace(q)) return BadRequest("A search term is required.");
-        var settings = Plugin.Instance?.Configuration;
-        var wanted = Plugin.Ordered(settings?.BookSourceOrder, OpenLibraryCatalog.SourceId, InternetArchiveCatalog.SourceId, OpdsCatalog.SourceId);
-        var perSource = new List<IReadOnlyList<EbookRecord>>();
-        foreach (var id in wanted)
-        {
-            if (id == OpdsCatalog.SourceId)
-            {
-                // Every configured catalog is a group of its own, so two addresses interleave with
-                // each other exactly as two sources do instead of the first filling the page.
-                foreach (var address in settings?.OpdsAddresses ?? [])
-                    perSource.Add(await AskAsync(() => opds.SearchAsync(address, q, limit, ct)));
-                continue;
-            }
-            perSource.Add(await AskAsync(() => id switch
-            {
-                OpenLibraryCatalog.SourceId => openLibrary.SearchAsync(q, limit, ct),
-                InternetArchiveCatalog.SourceId => archive.SearchEbooksAsync(q, limit, ct),
-                _ => Task.FromResult<IReadOnlyList<EbookRecord>>([]),
-            }));
-        }
-        var found = new List<EbookRecord>();
-        // Terminates when no catalogue has a row at this position any more, which is the only way
-        // out once every source is exhausted.
-        for (var index = 0; found.Count < limit; index++)
-        {
-            var any = false;
-            foreach (var hits in perSource)
-            {
-                if (index >= hits.Count) continue;
-                any = true;
-                var hit = hits[index];
-                if (found.Count >= limit) break;
-                // The catalogues can return the same work; one row per id.
-                if (!found.Any(other => other.Id == hit.Id)) found.Add(hit);
-            }
-            if (!any) break;
-        }
-        return Ok(found);
+        return Ok(await catalog.SearchAsync(q, limit, ct));
     }
 
-    // One catalogue being unreachable is not a failed search: the rest still answer, which is the
-    // only reason a broken feed can be left in the list without emptying every result.
-    private static async Task<IReadOnlyList<EbookRecord>> AskAsync(Func<Task<IReadOnlyList<EbookRecord>>> ask)
-    {
-        try { return await ask(); }
-        catch (ProviderException) { return []; }
-        catch (HttpRequestException) { return []; }
-        catch (OperationCanceledException) { return []; }
-    }
+    // What a save produced, kept apart from what the settings page has always been shown: the
+    // response travels unchanged, while the full path stays here because it is the only thing a
+    // library lookup can be made with — a filename is not enough to ask Jellyfin where the item
+    // became.
+    private sealed record SavedBook(EbookSaveResponse Response, string FullPath);
 
-    [HttpPost("Save")]
-    public async Task<ActionResult<EbookSaveResponse>> Save([FromQuery] string id, CancellationToken ct)
+    // The Archive route, behind one name so Save and Read cannot drift apart. The catalog decides
+    // the title and year, so neither ever comes from whoever asked, and a scan is queued the moment
+    // the bytes land.
+    private async Task<(string? Error, SavedBook? Saved)> SaveArchiveAsync(string id, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(id)) return BadRequest("An Archive identifier is required.");
-        if (BookSaver.Folder is not { } folder) return BadRequest("No ebook folder is set.");
+        if (string.IsNullOrWhiteSpace(id)) return ("An Archive identifier is required.", null);
+        if (BookSaver.Folder is not { } folder) return ("No ebook folder is set.", null);
         try
         {
             var (book, files) = await archive.BookAsync(id.Trim(), ct);
-            if (book is null) return BadRequest("The Archive has no readable copy of that item.");
-            if (files.Count == 0) return BadRequest("That item has no file a Books library could read.");
+            if (book is null) return ("The Archive has no readable copy of that item.", null);
+            if (files.Count == 0) return ("That item has no file a Books library could read.", null);
             var path = await saver.SaveAsync(book, files[0], folder, ct);
             if (!library.IsScanRunning) library.QueueLibraryScan();
-            return Ok(new EbookSaveResponse(Path.GetFileName(path), files[0].Format, new FileInfo(path).Length, files.Count));
+            return (null, new SavedBook(
+                new EbookSaveResponse(Path.GetFileName(path), files[0].Format, new FileInfo(path).Length, files.Count),
+                path));
         }
-        catch (ProviderException ex) { return BadRequest(ex.Message); }
+        catch (ProviderException ex) { return (ex.Message, null); }
     }
 
     // Saving a book whose bytes sit on the catalog's own address instead of the Archive. The origin
@@ -240,21 +209,20 @@ public sealed class EbooksController(BookSaver saver, InternetArchiveCatalog arc
     // operator wrote into the settings, and the file is only followed while it stays on that
     // address's own host — a feed cannot name somewhere else and have us fetch it. The name comes
     // from the title the catalog reported, run through the same path rule as every other book.
-    [HttpPost("SaveUrl")]
-    public async Task<ActionResult<EbookSaveResponse>> SaveUrl([FromQuery] string url, [FromQuery] string origin, [FromQuery] string title, [FromQuery] int? year, CancellationToken ct)
+    private async Task<(string? Error, SavedBook? Saved)> SaveOriginAsync(string url, string origin, string title, int? year, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(origin))
-            return BadRequest("A file address and the catalog it came from are required.");
-        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var target)) return BadRequest("That is not a file address.");
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out _)) return BadRequest("That catalog address is not a URL.");
+            return ("A file address and the catalog it came from are required.", null);
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var target)) return ("That is not a file address.", null);
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out _)) return ("That catalog address is not a URL.", null);
         var format = Path.GetExtension(target.AbsolutePath).ToLowerInvariant() switch
         {
             ".epub" => "EPUB",
             ".pdf" => "PDF",
             _ => null,
         };
-        if (format is null) return BadRequest("That link is not a book file a Books library could read.");
-        if (BookSaver.Folder is not { } folder) return BadRequest("No ebook folder is set.");
+        if (format is null) return ("That link is not a book file a Books library could read.", null);
+        if (BookSaver.Folder is not { } folder) return ("No ebook folder is set.", null);
 
         // The record exists only to name the file. The bytes come from the address, never the
         // caller, and the caller cannot choose where they land.
@@ -265,8 +233,108 @@ public sealed class EbooksController(BookSaver saver, InternetArchiveCatalog arc
         {
             var path = await saver.SaveUrlAsync(book, new EbookFile(format, target, null), folder, origin, ct);
             if (!library.IsScanRunning) library.QueueLibraryScan();
-            return Ok(new EbookSaveResponse(Path.GetFileName(path), format, new FileInfo(path).Length, 1));
+            return (null, new SavedBook(new EbookSaveResponse(Path.GetFileName(path), format, new FileInfo(path).Length, 1), path));
         }
-        catch (ProviderException ex) { return BadRequest(ex.Message); }
+        catch (ProviderException ex) { return (ex.Message, null); }
+    }
+
+    [HttpPost("Save")]
+    public async Task<ActionResult<EbookSaveResponse>> Save([FromQuery] string id, CancellationToken ct)
+    {
+        var (error, saved) = await SaveArchiveAsync(id, ct);
+        if (error is not null) return BadRequest(error);
+        return Ok(saved!.Response);
+    }
+
+    // The origin-carrying route, kept for the settings page and for anything that already posts
+    // query parameters; Read is the one that takes a whole row.
+    [HttpPost("SaveUrl")]
+    public async Task<ActionResult<EbookSaveResponse>> SaveUrl([FromQuery] string url, [FromQuery] string origin, [FromQuery] string title, [FromQuery] int? year, CancellationToken ct)
+    {
+        var (error, saved) = await SaveOriginAsync(url, origin, title, year, ct);
+        if (error is not null) return BadRequest(error);
+        return Ok(saved!.Response);
+    }
+
+    // Reading a book rather than merely saving it: the download, then the item the scan turns it
+    // into. A reader needs a book in the library, and a file on disk is not that until Jellyfin has
+    // seen it, so returning the filename alone — which is all Save has ever done — leaves the caller
+    // holding something it cannot open.
+    //
+    // The record arrives whole and the server picks the route. That is the point: the settings page
+    // used to choose between Save and SaveUrl, and every client that copied it would have to learn
+    // the same rule. A row with an Archive identifier has its bytes on the Archive and is fetched
+    // from there; a row with a file and the catalog it came from is fetched from that catalog's own
+    // address under the host rule SaveUrl has always applied. Neither route trusts a name from the
+    // caller — both re-derive it, so a crafted row cannot choose where the bytes land.
+    [HttpPost("Read")]
+    public async Task<ActionResult<EbookReadResponse>> Read([FromBody] EbookRecord? book, CancellationToken ct)
+    {
+        if (book is null) return BadRequest("A book record is required.");
+
+        (string? Error, SavedBook? Saved) outcome;
+        switch (RouteFor(book))
+        {
+            case ReadRoute.Archive:
+                outcome = await SaveArchiveAsync(book.ArchiveIds[0], ct);
+                break;
+            case ReadRoute.Origin:
+                outcome = await SaveOriginAsync(book.Files[0].Url.ToString(), book.Origin!, book.Title, book.Year, ct);
+                break;
+            default:
+                outcome = ("That row carries no copy this server can download.", null);
+                break;
+        }
+
+        if (outcome.Error is not null || outcome.Saved is null) return BadRequest(outcome.Error);
+
+        var (itemId, itemTitle) = await WaitForItemAsync(outcome.Saved.FullPath, ct);
+        var response = outcome.Saved.Response;
+        return Ok(new EbookReadResponse(itemId, itemTitle, response.File, response.Format, response.Bytes, response.Available));
+    }
+
+    // Which download route a row takes. The server picks it and the caller never does, so the rule
+    // lives in one place that can be stated and pinned down instead of being implied twice in a
+    // chain of conditions: an Archive identifier always wins, because those bytes are on the Archive
+    // regardless of what else the row carries; a file only counts when the catalog it came from
+    // travels with it, since the origin is what makes the host trustworthy. A row with neither has
+    // no copy with bytes, and says so rather than downloading something it cannot vouch for.
+    public enum ReadRoute { Archive, Origin, None }
+
+    public static ReadRoute RouteFor(EbookRecord book)
+    {
+        if (book.ArchiveIds.Count > 0) return ReadRoute.Archive;
+        if (book.Files.Count > 0 && !string.IsNullOrWhiteSpace(book.Origin)) return ReadRoute.Origin;
+        return ReadRoute.None;
+    }
+
+    private Task<(string? Id, string? Title)> WaitForItemAsync(string path, CancellationToken ct)
+        => WaitForItemAsync(path, p => library.FindByPath(p, isFolder: false), ct);
+
+    // The scan is queued the moment the bytes land, but it runs on Jellyfin's schedule rather than
+    // ours, so the item is not there yet — and a reader needs an item id, not a path. Polling
+    // FindByPath is the only thing that answers "has Jellyfin seen this file": a fixed sleep would
+    // burn the same seconds even when the library monitor had the file at once, and a short one
+    // would give up before a busy library got round to it. Half a minute is generous for one file
+    // and still short enough that a library which will never index it fails the request instead of
+    // leaving a reader waiting on an id that is not coming.
+    // The loop itself is public and takes the lookup as an argument so it can be exercised without a
+    // library behind it: what needs proving is that it stops — a book Jellyfin will never index must
+    // not leave a reader waiting on an id that is not coming — and that it returns the moment the
+    // item does exist, rather than always spending the full wait.
+    public static async Task<(string? Id, string? Title)> WaitForItemAsync(
+        string path, Func<string, MediaBrowser.Controller.Entities.BaseItem?> lookup, CancellationToken ct,
+        int attempts = 60, int delayMs = 500)
+    {
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (ct.IsCancellationRequested) break;
+            if (lookup(path) is { } item && item.Id != Guid.Empty)
+                return (item.Id.ToString(), item.Name);
+            if (attempt == attempts - 1) break;
+            try { await Task.Delay(delayMs, ct); }
+            catch (OperationCanceledException) { break; }
+        }
+        return (null, null);
     }
 }
