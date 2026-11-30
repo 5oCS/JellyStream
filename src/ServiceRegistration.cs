@@ -64,8 +64,8 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, MusicSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, BookSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, PodcastSearch>();
-        // The fourth provider, and the first that answers for BaseItemKind.Book: this is what puts
-        // books in Jellyfin's own search box instead of only behind the settings page.
+        // The first provider that answers for BaseItemKind.Book — this is what puts books in
+        // Jellyfin's own search box instead of only behind the settings page.
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, EbookSearch>();
         services.AddScoped<ContentAccess>();
         services.AddScoped<ChannelAccessFilter>();

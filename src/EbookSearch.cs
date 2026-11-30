@@ -10,11 +10,11 @@ namespace Jellystream;
 
 // Jellyfin's own search box, which has never had a book in it.
 //
-// The extension point has been there all along — FilmSearch, MusicSearch and the audiobook
-// BookSearch are all registered — and books are simply not among them, which is why finding one
-// has meant opening a settings page. This is the fourth provider and the first that answers for
-// BaseItemKind.Book. (BookSearch is a trap of a name: it targets MusicAlbum and returns
-// LibriVox audiobooks, so nothing about it covers a book.)
+// The extension point has been there all along — FilmSearch, MusicSearch, PodcastSearch,
+// OnlineSearch and the audiobook BookSearch are all registered — and books are simply not among
+// them, which is why finding one has meant opening a settings page. This is the first provider
+// that answers for BaseItemKind.Book. (BookSearch is a trap of a name: it targets MusicAlbum and
+// returns LibriVox audiobooks, so nothing about it covers a book.)
 //
 // A provider can only return item ids, not catalogue rows, so every hit has to become a real
 // library item first — that is why the result is a Book stub under the channel's Search results
