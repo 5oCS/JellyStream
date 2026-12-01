@@ -61,27 +61,10 @@ public sealed class BookSearch(LibriVoxCatalog books, InternetArchiveCatalog arc
                 var results = new List<SearchResult>();
                 foreach (var book in found.DistinctBy(hit => (hit.Source, hit.Id)).Take(limit))
                 {
+                    // One builder with the podcast stub, so what a result looks like cannot drift
+                    // between the two: audiobooks were filling music searches the same way.
                     var info = AudiobookChannel.Book(book);
-                    var key = info.Id + AudiobookChannel.ChannelName + "16";
-                    var id = library.GetNewItemId(key, typeof(MusicAlbum));
-                    var existing = library.GetItemById(id) as MusicAlbum;
-                    var item = existing ?? new MusicAlbum { Id = id, DateCreated = DateTime.UtcNow };
-                    item.ExternalId = info.Id;
-                    item.ChannelId = parent.ChannelId;
-                    item.ParentId = parent.Id;
-                    item.Name = info.Name;
-                    item.Overview = info.Overview;
-                    item.ProductionYear = info.ProductionYear;
-                    item.Artists = info.Artists;
-                    item.AlbumArtists = info.AlbumArtists;
-                    item.Tags = item.Tags.Where(tag => tag != SearchHistory.HiddenTag).Append("Jellystream").Distinct().ToArray();
-                    item.ProviderIds = info.ProviderIds;
-                    // Generic search groups by this key; a shared NULL would collapse unrelated books.
-                    item.PresentationUniqueKey = "jellystream-search-" + info.Id;
-                    if (info.ImageUrl is not null && !item.HasImage(ImageType.Primary)) item.SetImagePath(ImageType.Primary, info.ImageUrl);
-                    item.OnMetadataChanged();
-                    if (existing is null) library.CreateItem(item, parent);
-                    else await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, timeout.Token);
+                    var id = await SearchStub.CreateAsync(library, parent, info, AudiobookChannel.ChannelName, [], timeout.Token);
                     results.Add(new SearchResult(id, 80 - results.Count));
                 }
                 return results;

@@ -64,6 +64,13 @@ public sealed class Configuration : BasePluginConfiguration
     // When neither catalog can answer, a chapter may play from YouTube instead. yt-dlp and deno are the music
     // YouTube tools above (YtDlp.Ready follows MusicEnabled, MusicYouTube and MusicAllowLossy), so those stay needed.
     public bool AudiobookYouTube { get; set; }
+
+    // Whether the Internet Archive search reaches past the LibriVox mirror to IA's own wider
+    // audiobook collections. The mirror is what we searched before, so the pin made our two
+    // "providers" one content source. Kept behind a setting so a noisy expansion can be reverted
+    // without a release: language tagging on IA is visibly incomplete, so the wider pool is larger
+    // but less reliably tagged, and the two are not separable by a tag we can trust.
+    public bool AudioBookWideArchive { get; set; } = true;
     // Podcasts: RSS feeds read as one shelf of shows, each episode playing from the feed's own file.
     public bool PodcastEnabled { get; set; } = true;
     // Feeds this server follows. Any public web address that serves an RSS or Atom feed.

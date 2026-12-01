@@ -31,7 +31,7 @@ const fs = require('node:fs');
       page.locator('#jellystreamSave').click()
     ]);
     const after = await (await context.request.get(base + path, {headers})).json();
-    for (const key of ['Enabled', 'AutoGrantAllUsers', 'AnimeGgEnabled', 'AnimeHeavenEnabled', 'HideAdultContent', 'HideEcchiContent', 'AllowedUserIds']) {
+    for (const key of ['Enabled', 'AutoGrantAllUsers', 'AnimeGgEnabled', 'AnimeHeavenEnabled', 'HideAdultContent', 'HideEcchiContent', 'AllowedUserIds', 'AudioBookWideArchive']) {
       if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) throw new Error('Saving unchanged settings changed ' + key);
     }
     console.log('PASS: saving preserves permissions and content filters');

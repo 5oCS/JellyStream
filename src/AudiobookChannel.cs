@@ -18,7 +18,7 @@ namespace Jellystream;
 // Item IDs: recent, recent/<page>, genre/<slug>, genre/<slug>/<page>, book/<lv|ia>/<bookId>,
 // chapter/<lv|ia>/<bookId>/<chapterId>. LibriVox is the shelf and the Internet Archive answers
 // search; a chapter plays from the source's own address, with YouTube only when neither answers.
-public sealed class AudiobookChannel(LibriVoxCatalog books, InternetArchiveCatalog archive, YtDlp tools, StreamRelay relay,
+public sealed class AudiobookChannel(LibriVoxCatalog books, AudioBookRegistry sources, YtDlp tools, StreamRelay relay,
     IHttpContextAccessor contexts, IAuthorizationContext authorization, ILibraryManager library, ILogger<AudiobookChannel> logger)
     : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
 {
@@ -86,12 +86,13 @@ public sealed class AudiobookChannel(LibriVoxCatalog books, InternetArchiveCatal
             new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24) });
     }
 
-    private static bool ValidBookId(string source, string bookId) => source == LibriVoxCatalog.SourceId
-        ? LibriVoxCatalog.IsBookId(bookId) : source == InternetArchiveCatalog.SourceId && InternetArchiveCatalog.IsBookId(bookId);
-    private async Task<AudioBook> BookAsync(string source, string bookId, CancellationToken ct)
-        => source == LibriVoxCatalog.SourceId ? await books.GetAsync(bookId, ct) : await archive.GetAsync(bookId, ct);
-    private async Task<IReadOnlyList<AudioChapter>> ChaptersAsync(string source, string bookId, CancellationToken ct)
-        => source == LibriVoxCatalog.SourceId ? await books.ChaptersAsync(bookId, ct) : await archive.ChaptersAsync(bookId, ct);
+    // One registry lookup instead of a two-valued ternary: an id naming a source this build does not
+    // know rejects here rather than falling through to whichever catalog happens to be second.
+    private bool ValidBookId(string source, string bookId) => sources.Find(source)?.Accepts(bookId) ?? false;
+    private Task<AudioBook> BookAsync(string source, string bookId, CancellationToken ct)
+        => sources.Require(source).GetAsync(bookId, ct);
+    private Task<IReadOnlyList<AudioChapter>> ChaptersAsync(string source, string bookId, CancellationToken ct)
+        => sources.Require(source).ChaptersAsync(bookId, ct);
 
     public async Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken ct)
     {
@@ -209,7 +210,7 @@ public sealed class AudiobookChannel(LibriVoxCatalog books, InternetArchiveCatal
         => chapters.FirstOrDefault(listed => listed.Id == chapterId) ?? throw new ProviderException("This chapter is unavailable.");
 
     // The recording's own address: Jellyfin fetches it itself, so nothing here is relayed or signed.
-    private static MediaSourceInfo Direct(AudioChapter chapter)
+    private MediaSourceInfo Direct(AudioChapter chapter)
     {
         if (!Uri.TryCreate(chapter.Url, UriKind.Absolute, out var location)) throw new ProviderException("This chapter is unavailable.");
         var extension = Path.GetExtension(location.AbsolutePath);
@@ -217,7 +218,7 @@ public sealed class AudiobookChannel(LibriVoxCatalog books, InternetArchiveCatal
         return new MediaSourceInfo
         {
             Path = location.ToString(), Protocol = MediaProtocol.Http, Container = container, IsRemote = true,
-            Name = (chapter.Source == LibriVoxCatalog.SourceId ? "LibriVox" : "Internet Archive") + " · " + container.ToUpperInvariant(),
+            Name = sources.DisplayName(chapter.Source) + " · " + container.ToUpperInvariant(),
             SupportsDirectPlay = true, SupportsDirectStream = true, SupportsTranscoding = true,
             // Jellyfin needs a stream to play, or it refuses the request and playback stops at once.
             MediaStreams = [SourceStreams.Audio(container)],

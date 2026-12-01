@@ -69,11 +69,26 @@ jobs:
             --changelog "$(cat "$RUNNER_TEMP/notes.txt")"
           # Create release via GitHub REST API for reliable error reporting
           echo "DEBUG: Creating release via REST API"
+          # A release is a pre-release while it is not a patch on the line already published: a
+          # version carrying a label such as -rc1, or a new major/minor line whose first build is
+          # still being tested. Patches on the current line stay stable, and re-running a tag keeps
+          # whatever that release already was instead of promoting a testing build to stable.
+          prerelease=false
+          major_minor() { printf '%s' "$1" | sed -E 's/^v//; s/-.*$//; s/^([0-9]+\.[0-9]+).*/\1/'; }
+          if [ "$previous" = "$TAG" ]; then
+            prerelease=$(gh release view "$TAG" --json isPrerelease --jq '.isPrerelease')
+          else
+            case "$VERSION" in *-*) prerelease=true ;; esac
+            if [ -n "$previous" ] && [ "$(major_minor "$VERSION")" != "$(major_minor "$previous")" ]; then
+              prerelease=true
+            fi
+          fi
+          echo "DEBUG: prerelease=$prerelease"
           release_response=$(curl -s -X POST "https://api.github.com/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\": \"$TAG\", \"name\": \"Jellystream $VERSION\", \"body\": $(jq -Rs . "$RUNNER_TEMP/notes.txt"), \"draft\": false, \"prerelease\": false}")
+            -d "{\"tag_name\": \"$TAG\", \"name\": \"Jellystream $VERSION\", \"body\": $(jq -Rs . \"$RUNNER_TEMP/notes.txt\"), \"draft\": false, \"prerelease\": $prerelease}")
           echo "DEBUG: Release creation response: $release_response"
           release_id=$(echo "$release_response" | jq -r '.id // empty')
           if [ -z "$release_id" ]; then

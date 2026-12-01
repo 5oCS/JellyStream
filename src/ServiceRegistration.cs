@@ -34,8 +34,14 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<MusicAudio>();
         services.AddSingleton<LibriVoxCatalog>();
         services.AddSingleton<InternetArchiveCatalog>();
+        // The registry decides which catalog an id belongs to; both sources answer it, and a third
+        // is one more line here rather than four more ternaries in AudiobookChannel.
+        services.AddSingleton<IAudioBookCatalog>(provider => provider.GetRequiredService<LibriVoxCatalog>());
+        services.AddSingleton<IAudioBookCatalog>(provider => provider.GetRequiredService<InternetArchiveCatalog>());
+        services.AddSingleton<AudioBookRegistry>();
         services.AddSingleton<OpenLibraryCatalog>();
         services.AddSingleton<PodcastCatalog>();
+        services.AddSingleton<PodcastDiscovery>();
         services.AddSingleton<MusicPrefetch>();
         services.AddSingleton<MusicArtCache>();
         services.AddSingleton<SubsonicAuth>();

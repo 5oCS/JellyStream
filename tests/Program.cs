@@ -1039,6 +1039,38 @@ Check(LibriVoxCatalog.IsBookId("1234567") && !LibriVoxCatalog.IsBookId("abc") &&
 Check(LibriVoxCatalog.GenreName("poetry") == "Poetry" && LibriVoxCatalog.GenreName("science") == "Science" && LibriVoxCatalog.GenreName("nope") is null
     && LibriVoxCatalog.Genres.Length == 18 && LibriVoxCatalog.SourceId == "lv" && InternetArchiveCatalog.SourceId == "ia",
     "LibriVox genres and source names are the catalogs' own");
+// Audiobook source registry (#23). An id naming a source this build does not know used to fall into
+// the second arm of a ternary, so it was answered by whichever catalog happened to be written there.
+var audioBooks = new AudioBookRegistry([new FakeAudioBookCatalog("lv", "LibriVox"), new FakeAudioBookCatalog("ia", "Internet Archive")]);
+Check(audioBooks.Find("lv")?.DisplayName == "LibriVox" && audioBooks.Find("ia")?.DisplayName == "Internet Archive",
+    "the registry resolves each registered audiobook source to its own catalog");
+Check(audioBooks.Find("aa") is null, "a source this build does not know resolves to nothing");
+Reject(() => audioBooks.Require("aa"), "an unregistered audiobook source is refused instead of defaulted to a catalog");
+Check(audioBooks.DisplayName("lv") == "LibriVox" && audioBooks.DisplayName("aa") == "aa",
+    "an unknown source keeps its own id as its display name rather than inheriting a catalog's");
+// Widening (#23) ships on and has to be revertible without cutting a release.
+Check(new Configuration().AudioBookWideArchive, "the wider Internet Archive search is on by default");
+Check(!new Configuration { AudioBookWideArchive = false }.AudioBookWideArchive, "and can be switched back from settings");
+// Discovery (#24) is pinned to the endpoint that was verified live; a silent swap here would leave
+// search pointing somewhere that was never checked.
+Check(PodcastDiscovery.SearchEndpoint.Scheme == Uri.UriSchemeHttps && PodcastDiscovery.SearchEndpoint.Host == "itunes.apple.com",
+    "podcast discovery queries the verified index over https");
+// The record shape, taken from a live response. A field renamed upstream would otherwise surface
+// only as search quietly returning nothing.
+var discoveryRecord = System.Text.Json.JsonDocument.Parse("""
+    {"trackName":"Huberman Lab","feedUrl":"https://feeds.megaphone.fm/hubermanlab",
+     "artworkUrl600":"https://example/art.jpg","artistName":"Scicomm Media"}
+    """).RootElement;
+var discoveredFeed = PodcastDiscovery.Feed(discoveryRecord);
+Check(discoveredFeed is { Title: "Huberman Lab" } && discoveredFeed.Url == "https://feeds.megaphone.fm/hubermanlab"
+    && discoveredFeed.Image == "https://example/art.jpg" && discoveredFeed.Author == "Scicomm Media",
+    "discovery reads the index's record into a feed stub with its address intact");
+Check(discoveredFeed is { Id: not null } && discoveredFeed.Id.Length == 16,
+    "and the stub's id is the same hash the shelf would give that address");
+Check(PodcastDiscovery.Feed(System.Text.Json.JsonDocument.Parse("{}").RootElement) is null,
+    "a record with no feed address is skipped rather than stubbed");
+Check(PodcastDiscovery.Feed(System.Text.Json.JsonDocument.Parse("""{"trackName":"","feedUrl":"https://a.example/rss"}""").RootElement) is null,
+    "a record with no title is skipped too");
 
 // Ebooks: Open Library is the metadata half, the Archive supplies the bytes, and a lending item
 // offers neither a row nor a file.
@@ -1662,4 +1694,15 @@ sealed class FakeSource(Func<string, CancellationToken, Task<IReadOnlyList<Sourc
     public Task<IReadOnlyList<SourceTitle>> SearchAsync(string title, CancellationToken ct) => search(title, ct);
     public Task<IReadOnlyList<SourceEpisode>> EpisodesAsync(string id, Anime anime, CancellationToken ct) => throw new NotSupportedException();
     public Task<IReadOnlyList<ResolvedVideo>> ResolveAsync(string id, CancellationToken ct) => throw new NotSupportedException();
+}
+
+// Enough of an audiobook source to exercise the registry's routing. None of these touch HTTP, so a
+// real catalog would only add a SafeHttp the tests never use.
+sealed class FakeAudioBookCatalog(string source, string name) : IAudioBookCatalog
+{
+    public string SourceId => source;
+    public string DisplayName => name;
+    public bool Accepts(string bookId) => bookId.Length > 0;
+    public Task<AudioBook> GetAsync(string id, CancellationToken ct) => throw new ProviderException("not routed");
+    public Task<IReadOnlyList<AudioChapter>> ChaptersAsync(string bookId, CancellationToken ct) => throw new ProviderException("not routed");
 }

@@ -14,11 +14,19 @@ namespace Jellystream;
 // Search walks the feeds this server follows and matches a show by its own words and by its episode titles.
 // A hit is kept as a library album stub whose external ID is the channel's show folder: making an episode now
 // would cost a feed fetch per result, and the episode list is one fetch away behind the stub.
-public sealed class PodcastSearch(PodcastCatalog catalog, ILibraryManager library, SearchHistory history,
+public sealed class PodcastSearch(PodcastCatalog catalog, PodcastDiscovery discovery, ILibraryManager library, SearchHistory history,
     IHttpContextAccessor contexts, IAuthorizationContext authorization, ILogger<PodcastSearch> logger) : IInternalSearchProvider
 {
     // Jellyfin derives channel item IDs from external ID + channel name + "16".
     public const string FolderKey = "search" + PodcastChannel.ChannelName + "16";
+
+    // Where the stub keeps the feed address. The show id is a hash of it and cannot be inverted, so
+    // this is what lets an un-followed show be opened again after a restart.
+    public const string FeedKey = "JellystreamFeed";
+
+    // Shows found past the shelf are not followed yet; the tag is what keeps that visible rather
+    // than letting a result read as something this server has already subscribed to.
+    public const string DiscoveryTag = "Jellystream-NotFollowed";
     public string Name => "Jellystream Podcasts";
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
     public int Priority => 52;
@@ -43,9 +51,21 @@ public sealed class PodcastSearch(PodcastCatalog catalog, ILibraryManager librar
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             var limit = Math.Clamp(query.Limit ?? 20, 1, 20);
-            var found = (await catalog.ShowsAsync(timeout.Token)).Where(feed => Matches(query.SearchTerm.Trim(), feed))
-                .OrderByDescending(feed => feed.Title.Contains(query.SearchTerm.Trim(), StringComparison.OrdinalIgnoreCase))
+            var term = query.SearchTerm.Trim();
+            var followed = (await catalog.ShowsAsync(timeout.Token)).Where(feed => Matches(term, feed))
+                .OrderByDescending(feed => feed.Title.Contains(term, StringComparison.OrdinalIgnoreCase))
                 .ThenBy(feed => feed.Title, StringComparer.OrdinalIgnoreCase).Take(limit).ToArray();
+            // The shelf only walks feeds this server follows, so with the shipped defaults it answered
+            // for five shows and nothing else, and every other provider in the plugin can return
+            // something the server has never seen. Past the shelf an index is asked rather than RSS:
+            // one request, no feed fetch, and the episode list still sits one fetch behind the stub.
+            var found = new List<PodcastFeed>(followed);
+            if (found.Count < limit)
+            {
+                var known = followed.Select(feed => feed.Id).ToHashSet();
+                foreach (var extra in await discovery.SearchAsync(term, limit - found.Count, timeout.Token))
+                    if (known.Add(extra.Id)) found.Add(extra);
+            }
             await ChannelNavigation.Gate.WaitAsync(timeout.Token);
             try
             {
@@ -62,27 +82,15 @@ public sealed class PodcastSearch(PodcastCatalog catalog, ILibraryManager librar
                 var results = new List<SearchResult>();
                 foreach (var feed in found.DistinctBy(hit => hit.Id))
                 {
+                    // The id is a hash of this address and cannot be inverted, so the catalog is told
+                    // now; that is what lets an un-followed show be opened rather than dead-end.
+                    catalog.Remember(feed.Url);
                     var info = PodcastChannel.Show(feed);
-                    var key = info.Id + PodcastChannel.ChannelName + "16";
-                    var id = library.GetNewItemId(key, typeof(MusicAlbum));
-                    var existing = library.GetItemById(id) as MusicAlbum;
-                    var item = existing ?? new MusicAlbum { Id = id, DateCreated = DateTime.UtcNow };
-                    item.ExternalId = info.Id;
-                    item.ChannelId = parent.ChannelId;
-                    item.ParentId = parent.Id;
-                    item.Name = info.Name;
-                    item.Overview = info.Overview;
-                    item.ProductionYear = info.ProductionYear;
-                    item.Artists = info.Artists;
-                    item.AlbumArtists = info.AlbumArtists;
-                    item.Tags = item.Tags.Where(tag => tag != SearchHistory.HiddenTag).Append("Jellystream").Distinct().ToArray();
-                    item.ProviderIds = info.ProviderIds;
-                    // Generic search groups by this key; a shared NULL would collapse unrelated shows.
-                    item.PresentationUniqueKey = "jellystream-search-" + info.Id;
-                    if (info.ImageUrl is not null && !item.HasImage(ImageType.Primary)) item.SetImagePath(ImageType.Primary, info.ImageUrl);
-                    item.OnMetadataChanged();
-                    if (existing is null) library.CreateItem(item, parent);
-                    else await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, timeout.Token);
+                    // The address rides on the stub as well, so a show found this way can still be
+                    // opened after a restart, when the in-process memory of the search is gone.
+                    info.ProviderIds[FeedKey] = feed.Url;
+                    var tags = followed.Any(item => item.Id == feed.Id) ? Array.Empty<string>() : [DiscoveryTag];
+                    var id = await SearchStub.CreateAsync(library, parent, info, PodcastChannel.ChannelName, tags, timeout.Token);
                     results.Add(new SearchResult(id, 80 - results.Count));
                 }
                 return results;

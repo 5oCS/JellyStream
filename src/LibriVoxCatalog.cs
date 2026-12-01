@@ -11,9 +11,15 @@ public sealed record AudioBook(string Id, string Source, string Title, IReadOnly
 public sealed record AudioBookPage(IReadOnlyList<AudioBook> Items, bool HasNext);
 public sealed record AudioChapter(string Id, string BookId, string Source, string Title, int Number, string Url, double? Seconds);
 
-public sealed class LibriVoxCatalog(SafeHttp http) : IDisposable
+public sealed class LibriVoxCatalog(SafeHttp http) : IDisposable, IAudioBookCatalog
 {
     public const string SourceId = "lv";
+
+    // The const cannot satisfy the interface member, so the interface is answered explicitly and
+    // every existing LibriVoxCatalog.SourceId call site keeps working unchanged.
+    string IAudioBookCatalog.SourceId => SourceId;
+    string IAudioBookCatalog.DisplayName => "LibriVox";
+    bool IAudioBookCatalog.Accepts(string bookId) => IsBookId(bookId);
     public const int PageSize = 50;
     private static readonly Uri Endpoint = new("https://librivox.org/api/feed/");
     private const string Fields = "id,title,authors,description,copyright_year,num_sections,totaltimesecs,coverart_jpg,coverart_thumbnail";

@@ -28,6 +28,24 @@ public sealed class PodcastCatalog(SafeHttp http, ILogger<PodcastCatalog> logger
     private readonly FreshCache<PodcastFeed> fresh = new(feed => feed.Episodes.Count > 0 || feed.Title.Length > 0, 200);
     private readonly RateWindow budget = new(20, TimeSpan.FromSeconds(10));
 
+    // Feed addresses a search surfaced past the shelf, keyed by the show id. That id is a hash of the
+    // address and cannot be inverted, so the address has to be remembered here when a stub is
+    // written; without it the widened search would only produce shows that dead-end when clicked.
+    // Bounded because a server that searches a lot would otherwise grow it without limit.
+    private readonly Dictionary<string, string> discovered = new();
+    private readonly object discovery = new();
+    private const int DiscoveredLimit = 512;
+
+    public void Remember(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out _)) return;
+        lock (discovery)
+        {
+            discovered[ShowId(url)] = url;
+            if (discovered.Count > DiscoveredLimit) discovered.Clear();
+        }
+    }
+
     public static string ShowId(string url) => PodcastIds.Key(url);
     public static bool IsShowId(string id) => PodcastIds.IsShow(id);
     public static bool IsEpisodeId(string id) => PodcastIds.IsEpisode(id);
@@ -76,11 +94,20 @@ public sealed class PodcastCatalog(SafeHttp http, ILogger<PodcastCatalog> logger
         return loaded.OfType<PodcastFeed>().ToArray();
     }
 
-    // One show by its id. Failures reach the caller, which turns them into a message on the folder.
+    // One show by its id. The shelf first, then anything a search has surfaced: widening search
+    // without this would return shows that fail the moment they are opened. Failures reach the
+    // caller, which turns them into a message on the folder.
     public async Task<PodcastFeed?> ShowAsync(string id, CancellationToken ct)
     {
         var source = Sources().FirstOrDefault(item => ShowId(item.Url) == id);
-        return source is null ? null : await LoadAsync(source, ct);
+        if (source is null)
+        {
+            string? address;
+            lock (discovery) discovered.TryGetValue(id, out address);
+            if (address is null) return null;
+            source = new PodcastSource(address, address);
+        }
+        return await LoadAsync(source, ct);
     }
 
     public async Task<IReadOnlyList<PodcastItem>> RecentAsync(CancellationToken ct)

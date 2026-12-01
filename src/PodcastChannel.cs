@@ -116,10 +116,24 @@ public sealed class PodcastChannel(PodcastCatalog catalog, YtDlp tools, StreamRe
             return Result((await catalog.RecentAsync(ct)).Select(item => Episode(item.Feed, item.Episode)));
         if (id.Split('/') is ["show", var show] && PodcastCatalog.IsShowId(show))
         {
-            var feed = await catalog.ShowAsync(show, ct);
+            var feed = await OpenAsync(show, ct);
             return feed is null ? Result([]) : Result(feed.Episodes.Select(episode => Episode(feed, episode)));
         }
         return Result([]);
+    }
+
+    // A show a search found past the shelf is not in Sources(), and its id is a hash of the feed
+    // address, so it cannot be inverted. The stub stores that address, so re-seeding from it means
+    // an un-followed show still opens after a restart rather than only while the process remembers
+    // the search that found it.
+    private async Task<PodcastFeed?> OpenAsync(string show, CancellationToken ct)
+    {
+        var feed = await catalog.ShowAsync(show, ct);
+        if (feed is not null) return feed;
+        var id = library.GetNewItemId("show/" + show + ChannelName + "16", typeof(MusicAlbum));
+        if (library.GetItemById(id) is MusicAlbum stub && stub.ProviderIds.TryGetValue(PodcastSearch.FeedKey, out var address))
+            catalog.Remember(address);
+        return await catalog.ShowAsync(show, ct);
     }
 
     private IEnumerable<ChannelItemInfo> RootItems()
@@ -149,7 +163,7 @@ public sealed class PodcastChannel(PodcastCatalog catalog, YtDlp tools, StreamRe
         if (!auth.IsAuthenticated || !Plugin.Allows(auth.UserId) || !IsAvailable) throw new UnauthorizedAccessException("Jellystream is not enabled for this account.");
         if (id.Split('/') is not ["episode", var show, var episode] || !PodcastCatalog.IsShowId(show) || !PodcastCatalog.IsEpisodeId(episode))
             throw new ProviderException("Invalid Jellystream episode.");
-        var feed = await catalog.ShowAsync(show, ct) ?? throw new ProviderException("This episode is unavailable.");
+        var feed = await OpenAsync(show, ct) ?? throw new ProviderException("This episode is unavailable.");
         var found = feed.Episodes.FirstOrDefault(item => item.Id == episode) ?? throw new ProviderException("This episode is unavailable.");
         var sources = new List<MediaSourceInfo>();
         if (found.Video is { } video) sources.Add(Direct(found, feed, video));

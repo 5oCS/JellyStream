@@ -6,9 +6,13 @@ using Microsoft.Extensions.Caching.Memory;
 namespace Jellystream;
 
 // Internet Archive answers search while LibriVox is down for browsing, and mirrors the shelf's chapters.
-public sealed class InternetArchiveCatalog(SafeHttp http) : IDisposable
+public sealed class InternetArchiveCatalog(SafeHttp http) : IDisposable, IAudioBookCatalog
 {
     public const string SourceId = "ia";
+
+    string IAudioBookCatalog.SourceId => SourceId;
+    string IAudioBookCatalog.DisplayName => "Internet Archive";
+    bool IAudioBookCatalog.Accepts(string bookId) => IsBookId(bookId);
     public static readonly Uri SearchEndpoint = new("https://archive.org/advancedsearch.php");
     private const string SearchFields = "fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=date&fl%5B%5D=description";
     // Identifiers stay URL-safe and short: the download links embed them verbatim.
@@ -30,7 +34,12 @@ public sealed class InternetArchiveCatalog(SafeHttp http) : IDisposable
         limit = Math.Clamp(limit, 1, 50);
         return CachedAsync<IReadOnlyList<AudioBook>>($"search/{term.ToLowerInvariant()}/{limit}", TimeSpan.FromMinutes(30), async token =>
         {
-            var query = "?q=" + Uri.EscapeDataString("collection:librivoxaudio AND " + term)
+            // The pin to LibriVox's own mirror made this a second route to the same catalogue; the
+            // wider collections are reachable through the identical request and playback path.
+            var collection = Plugin.Instance?.Configuration.AudioBookWideArchive ?? false
+                ? "collection:(librivoxaudio OR audio_bookspoetry)"
+                : "collection:librivoxaudio";
+            var query = "?q=" + Uri.EscapeDataString(collection + " AND " + term)
                 + "&" + SearchFields + "&rows=" + limit + "&page=1&output=json";
             using var document = await QueryAsync(new Uri(SearchEndpoint, query), token);
             var root = document.RootElement;

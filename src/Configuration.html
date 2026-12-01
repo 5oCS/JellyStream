@@ -217,6 +217,8 @@
       <div class="jellystreamTabPanel" id="tab-audiobooks" role="tabpanel">
         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="audiobookEnabled"><span>Show the Audiobooks channel</span></label>
         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="audiobookYouTube"><span>YouTube: when a recording is missing from the catalog</span></label>
+        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="audioBookWideArchive"><span>Search the Internet Archive's wider audiobook collections</span></label>
+        <div class="fieldDescription checkboxFieldDescription">The Archive's own audiobook collections as well as the LibriVox mirror. Larger pool, but only part of it is reliably tagged, so a result may not be English and may not be LibriVox. Switch this off to search the mirror alone.</div>
         <div class="fieldDescription checkboxFieldDescription">Free LibriVox audiobooks, with the Internet Archive answering search. Chapters play from the source's own recording. When neither catalog answers for a book you opened, YouTube is tried instead. This needs yt-dlp and deno on the server, the same tools the Music channel uses; Music, its YouTube switch and its "Play songs from" YouTube entry must all be on as well.</div>
       </div>
 
@@ -327,6 +329,7 @@
             page.querySelector('#musicPrefetch').checked = config.MusicPrefetch !== false;
             page.querySelector('#musicYouTube').checked = config.MusicYouTube === true;
             page.querySelector('#audiobookYouTube').checked = config.AudiobookYouTube === true;
+            page.querySelector('#audioBookWideArchive').checked = config.AudioBookWideArchive !== false;
             page.querySelector('#podcastEnabled').checked = config.PodcastEnabled !== false;
             page.querySelector('#podcastCurated').checked = config.PodcastCurated !== false;
             page.querySelector('#podcastYouTube').checked = config.PodcastYouTube === true;
@@ -407,6 +410,7 @@
           config.MusicPrefetch = page.querySelector('#musicPrefetch').checked;
           config.MusicYouTube = page.querySelector('#musicYouTube').checked;
           config.AudiobookYouTube = page.querySelector('#audiobookYouTube').checked;
+          config.AudioBookWideArchive = page.querySelector('#audioBookWideArchive').checked;
           config.PodcastEnabled = page.querySelector('#podcastEnabled').checked;
           config.PodcastCurated = page.querySelector('#podcastCurated').checked;
           config.PodcastYouTube = page.querySelector('#podcastYouTube').checked;
