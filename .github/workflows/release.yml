@@ -51,8 +51,12 @@ jobs:
           git fetch --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG:refs/tags/$TAG"
           notes=$(git tag -l --format='%(contents:body)' "$TAG")
           [ -n "$notes" ] || notes=$(git tag -l --format='%(contents:subject)' "$TAG")
-          printf '%s\n' "$notes" > "$RUNNER_TEMP/notes.txt"
-          echo "DEBUG: notes.txt: $(cat "$RUNNER_TEMP/notes.txt")"
+          # The notes stay in a shell variable instead of round-tripping through a file. On the
+          # 0.15.0.0 run this file was written and read back successfully and was gone by the time
+          # jq opened it, so the release shipped with an empty body. A variable read twice cannot
+          # disappear between reads.
+          body_json=$(printf '%s\n' "$notes" | jq -Rs .)
+          echo "DEBUG: notes length: ${#notes}  body_json length: ${#body_json}"
           # The first release has no manifest.json to continue from, so start from an empty list.
           previous=''
           if gh release view "$TAG" >/dev/null 2>&1; then previous="$TAG"
@@ -66,7 +70,7 @@ jobs:
           fi
           python3 scripts/manifest.py --manifest artifacts/manifest.json --zip "artifacts/Jellystream-$VERSION.zip" \
             --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Jellystream-$VERSION.zip" \
-            --changelog "$(cat "$RUNNER_TEMP/notes.txt")"
+            --changelog "$notes"
           # Create release via GitHub REST API for reliable error reporting
           echo "DEBUG: Creating release via REST API"
           # A release is a pre-release while it is not a patch on the line already published: a
@@ -88,7 +92,7 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\": \"$TAG\", \"name\": \"Jellystream $VERSION\", \"body\": $(jq -Rs . \"$RUNNER_TEMP/notes.txt\"), \"draft\": false, \"prerelease\": $prerelease}")
+            -d "{\"tag_name\": \"$TAG\", \"name\": \"Jellystream $VERSION\", \"body\": $body_json, \"draft\": false, \"prerelease\": $prerelease}")
           echo "DEBUG: Release creation response: $release_response"
           release_id=$(echo "$release_response" | jq -r '.id // empty')
           if [ -z "$release_id" ]; then
