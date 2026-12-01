@@ -158,7 +158,7 @@ public sealed record EbookReadResponse(string? ItemId, string? ItemTitle, string
 [ApiController]
 [Authorize(Policy = Policies.RequiresElevation)]
 [Route("StreamFin/Ebooks")]
-public sealed class EbooksController(BookSaver saver, BookCatalog catalog, InternetArchiveCatalog archive, ILibraryManager library) : ControllerBase
+public sealed class EbooksController(BookSaver saver, BookCatalog catalog, InternetArchiveCatalog archive, ILibraryManager library, ILogger<EbooksController> logger) : ControllerBase
 {
     // Search the configured book sources in order, so the settings' source list decides which
     // catalogues are asked and in what order. A source that fails is left out rather than failing
@@ -308,11 +308,38 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
         return ReadRoute.None;
     }
 
-    private Task<(string? Id, string? Title)> WaitForItemAsync(string path, CancellationToken ct)
-        => WaitForItemAsync(path, p => library.FindByPath(p, isFolder: false), ct);
+    // A file on disk is not an item until Jellyfin has looked at the folder it landed in, and
+    // writing it does not queue that look. The scan runs on Jellyfin's own schedule — minutes or
+    // hours away for a library — while this request waits thirty seconds, so polling FindByPath
+    // alone was asking a database that had no reason to change, and the caller got back a null id
+    // and a reader that could not open. Asking the containing folder to validate itself does the
+    // same work the scheduled scan would, scoped to one directory instead of the whole library,
+    // and only then does the poll below have something to find.
+    //
+    // The folder lookup is part of the answer rather than a precondition: an ebook folder that is
+    // not in any library has nothing to validate and never will, so the poll is still allowed to
+    // run and fail — that is what the caller's "not indexed yet" message is for — instead of this
+    // turning a book that was saved correctly into an error.
+    private async Task<(string? Id, string? Title)> WaitForItemAsync(string path, CancellationToken ct)
+    {
+        if (Path.GetDirectoryName(path) is { Length: > 0 } directory &&
+            library.FindByPath(directory, isFolder: true) is MediaBrowser.Controller.Entities.Folder folder)
+        {
+            try
+            {
+                await folder.ValidateChildren(new Progress<double>(), ct);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                logger.LogWarning(error, "Jellystream could not refresh {Folder} after saving a book", directory);
+            }
+        }
 
-    // The scan is queued the moment the bytes land, but it runs on Jellyfin's schedule rather than
-    // ours, so the item is not there yet — and a reader needs an item id, not a path. Polling
+        return await WaitForItemAsync(path, p => library.FindByPath(p, isFolder: false), ct);
+    }
+
+    // The bytes are on disk the moment Save returns, but the item is not — a reader needs an item
+    // id, not a path, and Jellyfin only has the id after it has looked at the folder. Polling
     // FindByPath is the only thing that answers "has Jellyfin seen this file": a fixed sleep would
     // burn the same seconds even when the library monitor had the file at once, and a short one
     // would give up before a busy library got round to it. Half a minute is generous for one file

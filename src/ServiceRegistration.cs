@@ -73,6 +73,11 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         // The first provider that answers for BaseItemKind.Book — this is what puts books in
         // Jellyfin's own search box instead of only behind the settings page.
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, EbookSearch>();
+
+        // The shelves the channel browses also live in the books library, refreshed at start and
+        // then on the metadata-cache clock rather than only when somebody opens the channel.
+        services.AddSingleton<BookShelves>();
+        services.AddHostedService(provider => provider.GetRequiredService<BookShelves>());
         services.AddScoped<ContentAccess>();
         services.AddScoped<ChannelAccessFilter>();
         services.AddScoped<ArtworkAccess>();
