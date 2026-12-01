@@ -1,3 +1,4 @@
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -8,7 +9,7 @@ namespace Jellystream;
 // an outage are fetched again. It runs hourly and whenever Monochrome is healthy again, one song at a time with a
 // pause after each (Monochrome refuses addresses that fetch many whole songs in a row), only while the catalog has
 // budget to spare, and favourites never take more than half the cache.
-public sealed class MusicUpgradeTask(MusicAudio sources, MusicCatalog catalog, MusicCache songs, MusicLibraryStore store, ILogger<MusicUpgradeTask> logger)
+public sealed class MusicUpgradeTask(MusicAudio sources, MusicCatalog catalog, MusicCache songs, MusicLibraryStore store, IUserManager directory, ILogger<MusicUpgradeTask> logger)
     : IScheduledTask
 {
     private const int PerRun = 30;
@@ -62,7 +63,7 @@ public sealed class MusicUpgradeTask(MusicAudio sources, MusicCatalog catalog, M
     private async Task<IReadOnlyList<MusicTrack>> WantedAsync(CancellationToken ct)
     {
         List<MusicTrack> starred = [], listed = [], played = [];
-        foreach (var user in MusicSaver.Users())
+        foreach (var user in MusicSaver.Users(directory))
         {
             var library = await store.ReadAsync(user, ct);
             starred.AddRange(library.StarredTracks.Select(p => p.Track));

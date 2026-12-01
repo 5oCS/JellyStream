@@ -9,6 +9,10 @@ public sealed class Configuration : BasePluginConfiguration
 {
     public bool Enabled { get; set; }
     public string[] AllowedUserIds { get; set; } = [];
+    // Give every Jellyfin account access without ticking them one by one. Off by default: an upgrade
+    // must never expose the channels to every login. It is a live check rather than stored state, so
+    // switching it off revokes immediately and no GUID is left behind to revoke later.
+    public bool AutoGrantAllUsers { get; set; }
     // HiAnime. The name and the "zoko" source id are kept so saved settings and episode IDs survive.
     public bool ZokoEnabled { get; set; } = true;
     public bool AnimeGgEnabled { get; set; } = true;
@@ -102,6 +106,12 @@ public sealed class Plugin : BasePlugin<Configuration>, IHasWebPages
     public override string Description => "Anime, movies, TV and lossless music from online sources, as Jellyfin channels.";
     public IEnumerable<PluginPageInfo> GetPages() => [new() { Name = "jellystream", EmbeddedResourcePath = "Jellystream.Configuration.html" }];
     public static string[] Ordered(string[]? saved, params string[] known) => (saved ?? []).Where(s => known.Contains(s)).Concat(known).Distinct().ToArray();
-    public static bool Allows(Guid id) => id != Guid.Empty && Instance?.Configuration is { Enabled: true } c
-        && c.AllowedUserIds.Any(value => Guid.TryParse(value, out var allowed) && allowed == id);
+    // The single gate every channel, the Subsonic API and the access filter derive from.
+    public static bool Allows(Guid id) => Allows(id, Instance?.Configuration);
+
+    // Split out so the rule can be exercised against a Configuration directly, the way the rest of the
+    // settings logic is tested. Auto-grant answers for every account, so a login is never invisible
+    // until an admin ticks it; while it is off the manual list decides and nothing else changes.
+    public static bool Allows(Guid id, Configuration? config) => id != Guid.Empty && config is { Enabled: true } c
+        && (c.AutoGrantAllUsers || c.AllowedUserIds.Any(value => Guid.TryParse(value, out var allowed) && allowed == id));
 }

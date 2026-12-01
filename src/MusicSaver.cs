@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -112,7 +114,7 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
     public async Task<int> QueueStarredAsync(CancellationToken ct)
     {
         var count = 0;
-        foreach (var user in Users())
+        foreach (var user in Users(users))
             foreach (var star in (await store.ReadAsync(user, ct)).StarredAlbums)
             {
                 await QueueAsync(user, star.Release, ct);
@@ -121,8 +123,17 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
         return count;
     }
 
-    public static IEnumerable<Guid> Users() => (Plugin.Instance?.Configuration.AllowedUserIds ?? []).Select(id => Guid.TryParse(id, out var g) ? g : Guid.Empty)
-        .Where(Plugin.Allows).Distinct();
+    // Who the plugin acts for. Every caller walks this as its source sequence, so a user who is not on
+    // the manual list is never considered no matter what Plugin.Allows says — with auto-grant on, the
+    // wider set has to be introduced here (#15). Disabled accounts are skipped, matching the precedent
+    // SubsonicAuth sets, since an account that cannot sign in should not be written to.
+    public static IEnumerable<Guid> Users(IUserManager? directory)
+    {
+        if (Plugin.Instance?.Configuration is { AutoGrantAllUsers: true } && directory is not null)
+            return directory.GetUsers().Where(user => !user.HasPermission(PermissionKind.IsDisabled)).Select(user => user.Id).ToArray();
+        return (Plugin.Instance?.Configuration.AllowedUserIds ?? [])
+            .Select(id => Guid.TryParse(id, out var g) ? g : Guid.Empty).Where(Plugin.Allows).Distinct().ToArray();
+    }
 
     public override Task StartAsync(CancellationToken ct)
     {
@@ -233,13 +244,14 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
     private async Task<(Guid, MusicSave)?> NextAsync(CancellationToken ct)
     {
         if (!Enabled) return null;
-        // Users take turns, one album each.
-        var users = Users().ToArray();
-        for (var i = 0; i < users.Length; i++)
+        // Users take turns, one album each. `allowed` rather than `users`: `users` is the Jellyfin
+        // directory this list is widened from when auto-grant is on (#15).
+        var allowed = Users(users).ToArray();
+        for (var i = 0; i < allowed.Length; i++)
         {
-            var user = users[(turn + i) % users.Length];
+            var user = allowed[(turn + i) % allowed.Length];
             if ((await store.ReadAsync(user, ct)).Saves.Where(s => s.State is Queued or Saving).MinBy(s => s.Queued) is not { } save) continue;
-            turn = (turn + i + 1) % users.Length;
+            turn = (turn + i + 1) % allowed.Length;
             return (user, save);
         }
         return null;
@@ -498,7 +510,9 @@ public sealed class MusicSavesController(MusicSaver saver, MusicLibraryStore sto
     public async Task<ActionResult<MusicSavesResponse>> Get(CancellationToken ct)
     {
         var saves = new List<MusicSaveStatus>();
-        foreach (var id in (Plugin.Instance?.Configuration.AllowedUserIds ?? []).Select(v => Guid.TryParse(v, out var g) ? g : Guid.Empty).Where(Plugin.Allows).Distinct())
+        // The same widened sequence the saver queues from, so this list shows what is actually saved
+        // rather than only the manual list (#15).
+        foreach (var id in MusicSaver.Users(users))
         {
             var name = users.GetUserById(id)?.Username ?? id.ToString("N");
             saves.AddRange((await store.ReadAsync(id, ct)).Saves.OrderByDescending(s => s.Queued).Take(50)

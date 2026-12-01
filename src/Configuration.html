@@ -33,6 +33,8 @@
         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jellystreamEnabled"><span>Turn on Jellystream</span></label>
         <h3>Who can watch</h3>
         <p>Only ticked users see the channels. Nobody is ticked by default.</p>
+        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="autoGrantAll"><span>Give every account access</span></label>
+        <div class="fieldDescription checkboxFieldDescription">Covers old accounts and new ones alike, so nobody has to be ticked by hand. Every account can then reach the content this plugin streams, without an admin approving each one first. While this is on the list below is ignored and cannot exclude anyone — turn it off and tick names when you need to keep someone out.</div>
         <div id="jellystreamUsers"></div>
         <h3>Subsonic apps</h3>
         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="subsonicEnabled"><span>Turn on the Subsonic API</span></label>
@@ -304,6 +306,7 @@
             try { config = await ApiClient.getPluginConfiguration(pluginId) || {}; } catch (e) { console.warn('Could not load plugin config:', e.message); }
             try { users = await ApiClient.getUsers() || []; } catch (e) { console.warn('Could not load users:', e.message); }
             page.querySelector('#jellystreamEnabled').checked = config.Enabled;
+            page.querySelector('#autoGrantAll').checked = config.AutoGrantAllUsers === true;
             page.querySelector('#zokoEnabled').checked = config.ZokoEnabled !== false;
             page.querySelector('#animeGgEnabled').checked = config.AnimeGgEnabled;
             page.querySelector('#filmEnabled').checked = config.FilmEnabled !== false;
@@ -383,6 +386,7 @@
             page.querySelector('#jellystreamStatus').textContent = 'Could not read settings: ' + (e?.message || String(e));
           }
           config.Enabled = page.querySelector('#jellystreamEnabled').checked;
+          config.AutoGrantAllUsers = page.querySelector('#autoGrantAll').checked;
           config.ZokoEnabled = page.querySelector('#zokoEnabled').checked;
           config.AnimeGgEnabled = page.querySelector('#animeGgEnabled').checked;
           config.FilmEnabled = page.querySelector('#filmEnabled').checked;

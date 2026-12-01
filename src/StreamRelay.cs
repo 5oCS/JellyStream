@@ -14,12 +14,13 @@ using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 
 namespace Jellystream;
 
 public sealed record Playback(string Id, string Url, string Secret, IReadOnlyList<string> Subtitles);
 
-public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMediaEncoder encoder, MusicCache songs)
+public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMediaEncoder encoder, MusicCache songs, ILogger<StreamRelay> logger)
 {
     // Jellyfin forwards User-Agent to both FFprobe and FFmpeg; arbitrary headers are not forwarded by FFprobe.
     // FFmpeg's HLS reader repeats it on every playlist and segment request.
@@ -113,12 +114,16 @@ public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMed
             });
         media.MediaStreams = streams;
         media.RunTimeTicks = info.RunTimeTicks;
-        // A master playlist reports no single bitrate, so Jellyfin's ladder falls back to whichever
-        // figure the probe or the video stream actually carries, and the stream is given that figure
-        // back so the ladder and the menu's secondary text describe the same source. The stream's
-        // member is spelled BitRate; MediaSourceInfo's is Bitrate.
-        media.Bitrate = info.Bitrate ?? video?.BitRate;
-        if (media.Bitrate is { } total && video is { BitRate: null }) video.BitRate = total;
+        // MediaSourceInfo.Bitrate is the container total; MediaStream.BitRate is the video stream's own
+        // rate and belongs to FFprobe. Copying the total into it (#19) published a figure jellyfin-web
+        // reads directly off the video stream, and a total under 420000 collapsed its 14-rung quality
+        // ladder to Auto plus a single rung for every title. Left alone, a stream the probe gave no
+        // rate to stays null, which the web client reads as unknown and answers with the full ladder —
+        // the behaviour before the copy was added. The stream's member is spelled BitRate, the media
+        // source's Bitrate.
+        PublishBitrate(media, video, info.Bitrate);
+        logger.LogDebug("Probe {Title}: container bitrate {Total}, video stream bitrate {Video}",
+            media.Name, media.Bitrate, video?.BitRate);
         media.Size = info.Size;
         media.Container = info.Container;
         // A source that labelled its stream "HLS" or "MP4" named its transport, not its picture: the
@@ -127,6 +132,12 @@ public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMed
             media.Name = QualityRank.Relabel(media.Name, height);
         return media;
     }
+
+    // What a probe is allowed to publish. The container total goes on the media source, and the video
+    // stream's own rate is left exactly as FFprobe reported it — copying one into the other is what
+    // collapsed jellyfin-web's quality ladder to a single rung (#19), so the two are never crossed.
+    public static void PublishBitrate(MediaSourceInfo media, MediaStream? video, int? probedTotal)
+        => media.Bitrate = probedTotal ?? video?.BitRate;
 
     private async Task<MediaSourceInfo> ProbeAudioAsync(MediaSourceInfo media, string key, string container, CancellationToken ct)
     {

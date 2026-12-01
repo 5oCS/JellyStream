@@ -5,6 +5,9 @@ using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
 using Jellystream;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dlna;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 
 var count = 0;
 // How many film mirrors must answer for the live gate to pass. Set from what the mirrors actually do;
@@ -38,6 +41,28 @@ Check(SafeHttp.IsPublicAddress(IPAddress.Parse("64:ff9b::101:101")) && !SafeHttp
 Check(AniListCatalog.CurrentSeason(new DateTime(2026, 10, 1)) == ("FALL", 2026), "October season boundary");
 Check(AniListCatalog.CurrentSeason(new DateTime(2027, 1, 1)) == ("WINTER", 2027), "January season boundary");
 Check(!Plugin.Allows(Guid.NewGuid()) && !Plugin.Allows(Guid.Empty), "unconfigured plugin denies all accounts");
+// Auto-grant (#15). The rule is taken against a Configuration directly so it can be exercised
+// without a live plugin instance, the way the rest of the settings logic is.
+var autoGrantConfig = new Configuration { Enabled = true, AutoGrantAllUsers = true, AllowedUserIds = [] };
+var autoGrantListed = Guid.NewGuid();
+var autoGrantManual = new Configuration { Enabled = true, AllowedUserIds = [autoGrantListed.ToString("N")] };
+var autoGrantStranger = Guid.NewGuid();
+Check(Plugin.Allows(autoGrantStranger, autoGrantConfig), "auto-grant answers for an account the list does not name");
+Check(!Plugin.Allows(autoGrantStranger, autoGrantManual) && Plugin.Allows(autoGrantListed, autoGrantManual), "the manual list still decides when auto-grant is off");
+Check(!Plugin.Allows(autoGrantStranger, new Configuration { Enabled = false, AutoGrantAllUsers = true }), "auto-grant still needs the plugin to be on");
+Check(!Plugin.Allows(Guid.Empty, autoGrantConfig), "an empty id is never allowed, even under auto-grant");
+Check(!Plugin.Allows(autoGrantStranger, new Configuration { AutoGrantAllUsers = true }), "an enabled flag that is off still denies, whatever the list says");
+// The probe must not cross the two bitrate fields (#19).
+var qualityMedia = new MediaSourceInfo();
+var qualityVideo = new MediaStream { Type = MediaStreamType.Video };
+StreamRelay.PublishBitrate(qualityMedia, qualityVideo, 300_000);
+Check(qualityMedia.Bitrate == 300_000, "the container total is published on the media source");
+Check(qualityVideo.BitRate is null, "the video stream's rate is left to FFprobe, never copied from the container total");
+var ratedMedia = new MediaSourceInfo();
+var ratedVideo = new MediaStream { Type = MediaStreamType.Video, BitRate = 5_000_000 };
+StreamRelay.PublishBitrate(ratedMedia, ratedVideo, null);
+Check(ratedMedia.Bitrate == 5_000_000, "a probe with no container total falls back to the video stream's own rate");
+Check(ratedVideo.BitRate == 5_000_000, "and leaves the video stream's rate untouched");
 var ordinary = new Anime(1, "Example", [], 2026, "", null, 24, false, ["Action"]);
 Check(AniListCatalog.IsAllowed(ordinary, true, true), "ordinary anime passes both filters");
 Check(!AniListCatalog.IsAllowed(ordinary with { IsAdult = true }, true, false), "adult filter excludes explicit titles");
