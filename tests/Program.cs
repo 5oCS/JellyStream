@@ -63,6 +63,25 @@ var ratedVideo = new MediaStream { Type = MediaStreamType.Video, BitRate = 5_000
 StreamRelay.PublishBitrate(ratedMedia, ratedVideo, null);
 Check(ratedMedia.Bitrate == 5_000_000, "a probe with no container total falls back to the video stream's own rate");
 Check(ratedVideo.BitRate == 5_000_000, "and leaves the video stream's rate untouched");
+// A rate SVT-AV1 would refuse has to come down, and nothing else may move (#26).
+var hotVideo = new MediaStream { Type = MediaStreamType.Video, BitRate = 139_808_000 };
+StreamRelay.CapVideoBitrateForEncoder(hotVideo, 139_808_000);
+Check(hotVideo.BitRate == StreamRelay.VideoBitrateCeiling, "a rate above the encoder ceiling is brought down to it");
+var missingVideo = new MediaStream { Type = MediaStreamType.Video };
+StreamRelay.CapVideoBitrateForEncoder(missingVideo, 139_808_000);
+Check(missingVideo.BitRate == StreamRelay.VideoBitrateCeiling, "a missing rate is filled from a container total that is itself above the ceiling");
+var lowTotalVideo = new MediaStream { Type = MediaStreamType.Video };
+StreamRelay.CapVideoBitrateForEncoder(lowTotalVideo, 420_000);
+Check(lowTotalVideo.BitRate is null, "a container total under the ceiling is never copied in, so the quality ladder keeps its rungs (#19)");
+var noFigureVideo = new MediaStream { Type = MediaStreamType.Video };
+StreamRelay.CapVideoBitrateForEncoder(noFigureVideo, null);
+Check(noFigureVideo.BitRate is null, "a probe that reported nothing is still left alone");
+var modestVideo = new MediaStream { Type = MediaStreamType.Video, BitRate = 5_000_000 };
+StreamRelay.CapVideoBitrateForEncoder(modestVideo, 200_000_000);
+Check(modestVideo.BitRate == 5_000_000, "a measured rate under the ceiling wins over a container total above it");
+StreamRelay.CapVideoBitrateForEncoder(null, 200_000_000);
+Check(true, "an absent video stream is skipped without complaint");
+Check(StreamRelay.VideoBitrateCeiling * 1.05 <= 100_000_000, "the ceiling still fits inside SVT-AV1's 100000 kbps after Jellyfin's bit-depth compensation");
 var ordinary = new Anime(1, "Example", [], 2026, "", null, 24, false, ["Action"]);
 Check(AniListCatalog.IsAllowed(ordinary, true, true), "ordinary anime passes both filters");
 Check(!AniListCatalog.IsAllowed(ordinary with { IsAdult = true }, true, false), "adult filter excludes explicit titles");

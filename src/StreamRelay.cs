@@ -122,6 +122,7 @@ public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMed
         // the behaviour before the copy was added. The stream's member is spelled BitRate, the media
         // source's Bitrate.
         PublishBitrate(media, video, info.Bitrate);
+        CapVideoBitrateForEncoder(video, info.Bitrate);
         logger.LogDebug("Probe {Title}: container bitrate {Total}, video stream bitrate {Video}",
             media.Name, media.Bitrate, video?.BitRate);
         media.Size = info.Size;
@@ -138,6 +139,30 @@ public sealed class StreamRelay(IServerApplicationHost host, SafeHttp http, IMed
     // collapsed jellyfin-web's quality ladder to a single rung (#19), so the two are never crossed.
     public static void PublishBitrate(MediaSourceInfo media, MediaStream? video, int? probedTotal)
         => media.Bitrate = probedTotal ?? video?.BitRate;
+
+    // The ceiling SVT-AV1 will accept is 100000 kbps, and Jellyfin hands this member to the encoder as
+    // the transcode target after reconciling it only against what the client asked for — never against
+    // what the encoder will take (EncodingHelper.GetVideoBitrateParamValue stops at 400 Mbps and can
+    // scale upward on the way). A rate at or above the client's ceiling therefore reaches FFmpeg
+    // unchanged, SVT-AV1 rejects the instance, and FFmpeg exits 234 before a frame is written — every
+    // title fails with no message the viewer can act on (#26). HLS probes usually leave this rate null,
+    // and then the client's own ceiling (140 Mbps on jellyfin-web, less the audio share) is used
+    // instead, so it breaks whatever the source is really worth. Publishing the ceiling keeps the
+    // target inside the encoder's limit while staying a high figure: jellyfin-web builds its quality
+    // ladder from this member, so a low one collapses it to a single rung (#19) and a missing one hands
+    // the client's ceiling straight to the encoder. 95,000,000 is the highest figure that still
+    // survives Jellyfin's own +5% bit-depth compensation (95,000,000 × 1.05 = 99,750,000, inside the
+    // 100000 kbps limit), and a rate already under the ceiling — or a probe that reported nothing
+    // against a container total that is also under it — is left exactly as found.
+    public const int VideoBitrateCeiling = 95_000_000;
+
+    public static void CapVideoBitrateForEncoder(MediaStream? video, int? probedTotal)
+    {
+        if (video is null) return;
+        var candidate = video.BitRate
+            ?? (probedTotal is int total && total > VideoBitrateCeiling ? total : (int?)null);
+        if (candidate is int rate && rate > VideoBitrateCeiling) video.BitRate = VideoBitrateCeiling;
+    }
 
     private async Task<MediaSourceInfo> ProbeAudioAsync(MediaSourceInfo media, string key, string container, CancellationToken ct)
     {
