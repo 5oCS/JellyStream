@@ -1,5 +1,4 @@
 using Jellyfin.Data.Enums;
-using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
@@ -17,8 +16,8 @@ namespace Jellystream;
 // returns LibriVox audiobooks, so nothing about it covers a book.)
 //
 // A provider can only return item ids, not catalogue rows, so every hit has to become a real
-// library item first — that is why the result is a Book stub under the channel's Search results
-// folder rather than a row of metadata. Book rather than a placeholder type because BookResolver's
+// library item first — that is why the result is a Book stub under the books library's Search
+// results folder rather than a row of metadata. Book rather than a placeholder type because BookResolver's
 // extension check only runs against files during a disk scan, so an item created in code is never
 // re-resolved against the filesystem and cannot be rejected for having no file yet.
 public sealed class EbookSearch(BookCatalog catalog, ILibraryManager library, ILogger<EbookSearch> logger)
@@ -27,10 +26,26 @@ public sealed class EbookSearch(BookCatalog catalog, ILibraryManager library, IL
     public const string SourceName = "Jellystream Books";
 
     // Derived rather than stored, so a restart cannot leave results pointing at a folder nobody
-    // created. Both keys are the ones BookChannel derives, so the search box and the channel's
-    // search landing agree on where the folder is without either holding a reference to the other.
-    public Guid ChannelId => library.GetNewItemId("Channel " + BookChannel.ChannelName, typeof(Channel));
-    public Guid SearchFolderId => library.GetNewItemId(BookChannel.SearchShelf, typeof(Folder));
+    // created. The shelf key is the one BookCatalog derives, so the search box and the library's
+    // shelves agree on where the folder is without either holding a reference to the other. The
+    // root takes the place of the channel this provider used to file its folders under — the Books
+    // channel was removed in #42 — so search results hang off the same physical folder the shelves
+    // do instead of off an item that no longer exists.
+    public Guid BooksRootId => BooksRoot?.Id ?? Guid.Empty;
+    public Guid SearchFolderId => library.GetNewItemId(BookCatalog.SearchShelf, typeof(Folder));
+
+    // The configured book folder as the library sees it: the parent the shelves are created under
+    // and now the parent search results are created under too. Null while the setting is empty or
+    // the folder is not part of a library yet — both are settings the operator still has to make
+    // rather than faults, which is why the search logs quietly and answers nothing.
+    private Folder? BooksRoot
+    {
+        get
+        {
+            var path = Plugin.Instance?.Configuration.BookFolder;
+            return string.IsNullOrWhiteSpace(path) ? null : library.FindByPath(path, isFolder: true) as Folder;
+        }
+    }
 
     public string Name => SourceName;
     public MetadataPluginType Type => MetadataPluginType.SearchProvider;
@@ -44,7 +59,7 @@ public sealed class EbookSearch(BookCatalog catalog, ILibraryManager library, IL
     // Jellyfin asks every provider on every keystroke, so this answers for books and nothing else:
     // a query that excludes books, or that scopes to a parent this provider does not own, is not
     // ours to answer and must not cost a catalogue round trip.
-    public bool CanSearch(SearchProviderQuery query) => Matches(query, ChannelId, SearchFolderId);
+    public bool CanSearch(SearchProviderQuery query) => Matches(query, BooksRootId, SearchFolderId);
 
     // The rule stated apart from the ids it is checked against, so it can be exercised without a
     // library behind it. Three things need proving: a book query is answered, a query for anything
@@ -90,11 +105,12 @@ public sealed class EbookSearch(BookCatalog catalog, ILibraryManager library, IL
             return [];
         }
 
-        // The folder has to exist before anything is created beneath it, and it is created here
-        // rather than by the channel because a search can arrive before the channel is ever opened.
-        if (library.GetItemById(ChannelId) is not Channel channel)
+        // The folder has to exist before anything is created beneath it, and it is checked here
+        // rather than by the shelves because a search can arrive before the first refresh has run.
+        var root = BooksRoot;
+        if (root is null)
         {
-            logger.LogWarning("Book search skipped: the {Channel} channel is not in the library yet", BookChannel.ChannelName);
+            logger.LogDebug("Book search skipped: the book folder is empty or not in a library yet");
             return [];
         }
         var parent = library.GetItemById(SearchFolderId) as Folder;
@@ -103,16 +119,16 @@ public sealed class EbookSearch(BookCatalog catalog, ILibraryManager library, IL
             parent = new Folder
             {
                 Id = SearchFolderId, Name = "Search results", ExternalId = "search",
-                ChannelId = ChannelId, ParentId = ChannelId, Tags = ["Jellystream"]
+                ParentId = root.Id, Tags = ["Jellystream"]
             };
             parent.OnMetadataChanged();
-            library.CreateItem(parent, channel);
+            library.CreateItem(parent, root);
         }
 
         var results = new List<SearchResult>();
         foreach (var book in found.DistinctBy(hit => hit.Id).Take(limit))
         {
-            var id = library.GetNewItemId(book.Id + BookChannel.ChannelName + "16", typeof(Book));
+            var id = library.GetNewItemId(book.Id + BookCatalog.ChannelName + "16", typeof(Book));
             var existing = library.GetItemById(id) as Book;
             var item = existing ?? new Book { Id = id, DateCreated = DateTime.UtcNow };
             item.ExternalId = book.Id;

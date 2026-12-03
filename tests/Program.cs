@@ -1650,9 +1650,9 @@ Check(unsetId is null, "an item with no id yet is not mistaken for a found one")
 
 // The book search provider answers for books and for nothing else, and never for a parent another
 // provider owns: two providers claiming one hit is how a search box shows the same row twice.
-var ownChannel = Guid.NewGuid();
+var ownRoot = Guid.NewGuid();
 var ownFolder = Guid.NewGuid();
-bool Matches(SearchProviderQuery query) => EbookSearch.Matches(query, ownChannel, ownFolder);
+bool Matches(SearchProviderQuery query) => EbookSearch.Matches(query, ownRoot, ownFolder);
 
 Check(Matches(new SearchProviderQuery { SearchTerm = "dune" }),
     "an unscoped query for a book is answered by the book provider");
@@ -1675,19 +1675,22 @@ Check(Matches(new SearchProviderQuery { SearchTerm = "dune", ParentId = ownFolde
 Check(!Matches(new SearchProviderQuery { SearchTerm = "dune", ParentId = Guid.NewGuid() }),
     "a query scoped to another provider's parent is not answered");
 
-// The channel's shelves are its whole contract with a reader: three of them, named as promised,
-// each asking the Archive for a sort it actually supports.
-Check(BookChannel.Shelves.Length == 3, "the Books channel has exactly three shelves");
-Check(BookChannel.Shelves.Select(shelf => shelf.Title).SequenceEqual(["Trending this week", "Popular", "Recently added"]),
+// The library's shelves are the whole contract with a reader: three of them, named as promised,
+// each asking the Archive for a sort it actually supports. The Books channel that used to show
+// the same three lists is gone (#42); these live under BookCatalog now.
+Check(BookCatalog.ChannelName == "Books" && BookCatalog.SearchShelf == "searchBooks16",
+    "the books id seeds are unchanged, so items already in a database still resolve");
+Check(BookCatalog.Shelves.Length == 3, "the books library has exactly three shelves");
+Check(BookCatalog.Shelves.Select(shelf => shelf.Title).SequenceEqual(["Trending this week", "Popular", "Recently added"]),
     "the shelves are named and ordered the way the reader was promised");
-Check(BookChannel.Shelves.All(shelf => InternetArchiveCatalog.ShelfSorts.Contains(shelf.Sort)),
+Check(BookCatalog.Shelves.All(shelf => InternetArchiveCatalog.ShelfSorts.Contains(shelf.Sort)),
     "every shelf asks the Archive for a sort it supports");
 Check(InternetArchiveCatalog.ShelfSort("date desc") == "date desc",
     "a sort the Archive supports is used as asked");
 Check(InternetArchiveCatalog.ShelfSort("nonsense") == "week desc",
-    "an unknown sort falls back to trending rather than failing the channel");
+    "an unknown sort falls back to trending rather than failing the shelf");
 Check(InternetArchiveCatalog.ShelfSort("") == InternetArchiveCatalog.ShelfSorts[0],
-    "an empty sort falls back to trending rather than failing the channel");
+    "an empty sort falls back to trending rather than failing the shelf");
 
 Console.WriteLine($"{count} checks passed.");
 
