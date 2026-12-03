@@ -50,7 +50,7 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<BookSaver>();
         services.AddSingleton<OpdsCatalog>();
         // BookCatalog holds the search and shelf rules rather than the controller: the global
-        // search provider and the Books channel both need them and neither can call a controller.
+        // search provider and the library shelves both need them and neither can call a controller.
         services.AddSingleton<BookCatalog>();
         services.AddHostedService(provider => provider.GetRequiredService<MusicSaver>());
         services.AddSingleton<IAnimeSource, HiAnimeSource>();
@@ -63,7 +63,6 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<IChannel, MusicChannel>();
         services.AddSingleton<IChannel, AudiobookChannel>();
         services.AddSingleton<IChannel, PodcastChannel>();
-        services.AddSingleton<IChannel, BookChannel>();
         services.AddSingleton<SearchHistory>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, OnlineSearch>();
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, FilmSearch>();
@@ -74,7 +73,7 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         // Jellyfin's own search box instead of only behind the settings page.
         services.AddSingleton<MediaBrowser.Controller.Library.ISearchProvider, EbookSearch>();
 
-        // The shelves the channel browses also live in the books library, refreshed at start and
+        // The shelves live in the books library, refreshed at start and
         // then on the metadata-cache clock rather than only when somebody opens the channel.
         services.AddSingleton<BookShelves>();
         services.AddHostedService(provider => provider.GetRequiredService<BookShelves>());

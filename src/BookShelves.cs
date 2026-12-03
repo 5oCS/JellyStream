@@ -7,10 +7,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellystream;
 
-// The three shelf pages the Books channel browses — trending this week, popular and recently added
-// — also exist as folders in the books library, because that is where Read puts the books and where
-// a reader looks for them. Living only in a channel made them reachable from Channels and from
-// nowhere else, and a library is the section a user actually opens.
+// The three shelf pages of the books library — trending this week, popular and recently added.
+// They used to live only in the Books channel (removed in #42 as redundant: the library shows
+// every book actually downloaded to the server, which is the section a user actually opens) and
+// were mirrored here so Read's output would be findable. The mirror is now the only home.
 //
 // Jellyfin does not let a plugin add a page to a library directly. CollectionFolder derives its
 // children from GetPhysicalFolders — a library has no children of its own — and a folder rebuilds
@@ -25,8 +25,8 @@ internal sealed class BookShelves(
     ILogger<BookShelves> logger) : IHostedService
 {
     // The Archive is the only catalogue that ranks, so all three shelves are its sorts, under the
-    // same names the channel uses — one list shared with BookChannel rather than a second one that
-    // could drift away from the pages it is meant to mirror.
+    // names BookCatalog defines — one list shared with the search provider rather than a second one
+    // that could drift away from the pages it is meant to mirror.
     private const int ShelfSize = 24;
 
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -73,7 +73,7 @@ internal sealed class BookShelves(
             await gate.WaitAsync(ct);
             try
             {
-                foreach (var (id, title, sort) in BookChannel.Shelves)
+                foreach (var (id, title, sort) in BookCatalog.Shelves)
                 {
                     var shelf = EnsureFolder(root, id, title);
                     foreach (var row in await catalog.ShelfAsync(sort, ShelfSize, ct))
@@ -101,7 +101,7 @@ internal sealed class BookShelves(
     // adding a second copy of Trending this week on every run.
     private Folder EnsureFolder(Folder root, string id, string title)
     {
-        var itemId = library.GetNewItemId(id + BookChannel.ChannelName + "libraryshelf", typeof(Folder));
+        var itemId = library.GetNewItemId(id + BookCatalog.ChannelName + "libraryshelf", typeof(Folder));
         if (library.GetItemById(itemId) is Folder existing) return existing;
 
         var shelf = new Folder

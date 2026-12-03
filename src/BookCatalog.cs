@@ -13,6 +13,28 @@ public sealed class BookCatalog(
     InternetArchiveCatalog archive,
     OpdsCatalog opds)
 {
+    // The books vocabulary, moved here from the Books channel (removed in #42): the global search
+    // provider, the library shelves and the settings page all need these names and none of them
+    // can reference a controller — or a channel that no longer exists. Every value is byte-for-byte
+    // what the channel had, because these strings are id seeds: changing one would orphan every
+    // book and shelf already in a database.
+    public const string ChannelName = "Books";
+    public const string SearchShelf = "search" + ChannelName + "16";
+    public const string TrendingShelf = "trending";
+    public const string PopularShelf = "popular";
+    public const string RecentShelf = "recent";
+
+    // The three Archive sorts, named so a shelf asks for a shelf rather than for an arbitrary field
+    // on a catalogue that would happily return one. An unknown sort falls back to trending inside
+    // the Archive rather than failing the caller. Public because the names and their order are the
+    // contract with readers and are worth pinning down in a test.
+    public static readonly (string Id, string Title, string Sort)[] Shelves =
+    [
+        (TrendingShelf, "Trending this week", InternetArchiveCatalog.ShelfSorts[0]),
+        (PopularShelf, "Popular", InternetArchiveCatalog.ShelfSorts[1]),
+        (RecentShelf, "Recently added", InternetArchiveCatalog.ShelfSorts[2]),
+    ];
+
     public async Task<IReadOnlyList<EbookRecord>> SearchAsync(string q, int limit, CancellationToken ct)
     {
         var settings = Plugin.Instance?.Configuration;
@@ -45,7 +67,7 @@ public sealed class BookCatalog(
         => SourceAsync(id, q, limit, ct);
 
     // A shelf, which is only the Archive's ranked listing under another name: it is the one
-    // catalogue here that orders by popularity, so every shelf the channel shows comes from it.
+    // catalogue here that orders by popularity, so every shelf the library shows comes from it.
     public Task<IReadOnlyList<EbookRecord>> ShelfAsync(string sort, int limit, CancellationToken ct)
         => archive.ShelfAsync(sort, limit, ct);
 

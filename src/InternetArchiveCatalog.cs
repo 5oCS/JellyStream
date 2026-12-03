@@ -194,7 +194,7 @@ public sealed class InternetArchiveCatalog(SafeHttp http) : IDisposable, IAudioB
         }, ct);
     }
 
-    // The sorts the channel's shelves use, named so a caller asks for a shelf rather than for an
+    // The sorts the books shelves use, named so a caller asks for a shelf rather than for an
     // arbitrary Archive field: a value outside this list falls back to trending instead of failing
     // the whole channel on a typo.
     public static readonly string[] ShelfSorts = ["week desc", "downloads desc", "date desc"];
