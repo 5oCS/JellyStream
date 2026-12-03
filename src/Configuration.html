@@ -557,6 +557,27 @@
             status.textContent = 'Could not save that book. Check the identifier, and that an ebook folder is set.';
           } finally { button.disabled = !loaded; }
         });
+        // The failure the operator actually needs. A 400 from these routes carries a plain sentence
+        // — "No ebook folder is set." against "The Archive has no readable copy of that item." —
+        // and the generic line could not tell the two apart, which is what made an unconfigured
+        // server look like a broken one (#43). Every response shape this client can see is tried
+        // and the first readable text wins; the generic sentence stays only as the fallback.
+        async function serverReason(error) {
+          try {
+            let text = '';
+            if (error && typeof error.text === 'function') text = await error.text();
+            else if (error && typeof error.responseText === 'string') text = error.responseText;
+            else if (error && error.response && typeof error.response.text === 'function') text = await error.response.text();
+            else if (error && typeof error.message === 'string') text = error.message;
+            text = (text || '').trim();
+            if (!text) return '';
+            try {
+              const parsed = JSON.parse(text);
+              text = parsed.title || parsed.detail || text;
+            } catch { /* a plain sentence from BadRequest(string) */ }
+            return text.length > 240 ? text.slice(0, 237) + '\u2026' : text;
+          } catch { return ''; }
+        }
         // A catalogue row becomes one element. Titles and author names come from outside servers, so
         // they are set as text and never as markup — a title containing a tag is just a title.
         function bookRow(book) {
@@ -598,10 +619,11 @@
                 : ApiClient.getUrl('StreamFin/Ebooks/SaveUrl', {url: direct.Url, origin: book.Origin || '', title: book.Title || '', year: book.Year || ''});
               const result = await ApiClient.ajax({type: 'POST', url: call, dataType: 'json'});
               status.textContent = 'Saved ' + result.File + ' (' + result.Format + ', ' + Math.round(result.Bytes / 1024) + ' KB). Jellyfin adds it to the Books library on its next scan.';
-            } catch {
-              status.textContent = archive
-                ? 'Could not save that book. Check that an ebook folder is set and that the Archive has a readable copy.'
-                : 'Could not download that file. The catalog has to be reachable from this server, and the file has to sit on the catalog\u2019s own address.';
+            } catch (error) {
+              status.textContent = (await serverReason(error)) ||
+                (archive
+                  ? 'Could not save that book. Check that an ebook folder is set and that the Archive has a readable copy.'
+                  : 'Could not download that file. The catalog has to be reachable from this server, and the file has to sit on the catalog\u2019s own address.');
             } finally { save.disabled = !loaded; }
           });
           // Read is the row's actual purpose: download it, then go where it landed. It posts the row
@@ -638,8 +660,9 @@
                 return;
               }
               status.textContent = 'Saved ' + result.File + ', but Jellyfin has not indexed it yet — it appears in the Books library on its next scan.';
-            } catch {
-              status.textContent = 'Could not read that book. An ebook folder has to be set, and the catalog has to be reachable from this server.';
+            } catch (error) {
+              status.textContent = (await serverReason(error)) ||
+                'Could not read that book. An ebook folder has to be set, and the catalog has to be reachable from this server.';
             } finally { read.disabled = !loaded; save.disabled = !loaded; }
           });
           row.appendChild(save);
