@@ -1685,6 +1685,52 @@ Check(BookCatalog.Shelves.Select(shelf => shelf.Title).SequenceEqual(["Trending 
     "the shelves are named and ordered the way the reader was promised");
 Check(BookCatalog.Shelves.All(shelf => InternetArchiveCatalog.ShelfSorts.Contains(shelf.Sort)),
     "every shelf asks the Archive for a sort it supports");
+
+// #43: which routes a signed-in non-admin may reach, pinned as attributes so the next edit to
+// this controller cannot quietly reopen them. The rule is the id-versus-address distinction —
+// a catalogue identifier this server resolves itself may open; an address the caller chose may
+// not, and neither may the settings search, which was never the non-admin path.
+static System.Attribute? ActionAttribute(string action) =>
+    typeof(EbooksController).GetMethod(action) is { } method
+        ? System.Attribute.GetCustomAttribute(method, typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute))
+        : null;
+
+var classLevel = System.Attribute.GetCustomAttribute(typeof(EbooksController),
+    typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute))
+    as Microsoft.AspNetCore.Authorization.AuthorizeAttribute;
+Check(classLevel is not null && string.IsNullOrEmpty(classLevel.Policy),
+    "the ebooks controller asks for a signed-in account, not elevation");
+
+static bool Elevated(string action) =>
+    ActionAttribute(action) is Microsoft.AspNetCore.Authorization.AuthorizeAttribute attribute
+    && attribute.Policy == "RequiresElevation";
+
+Check(Elevated("Search") && Elevated("SaveUrl"),
+    "the settings search and the caller-addressed save stay administrator-only");
+Check(!Elevated("Save") && !Elevated("Read") && !Elevated("ReadItem"),
+    "the routes that resolve a catalogue id server-side are open to any signed-in account");
+
+// The two behaviours behind those attributes, exercised rather than only read off the type: a
+// caller-chosen address is refused before anything is fetched (no HttpContext in a unit test, so
+// the session is by definition not an administrator), and an unset ebook folder is named in its
+// own words rather than a generic failure — the required-anywhere item in #43.
+var ebooks = new EbooksController(null!, null!, null!, null!, null!);
+var originRow = new EbookRecord(
+    Id: "https://example.com/x.epub", Source: "opds", Title: "A Book", Authors: [], Image: null,
+    Description: null, Year: null, ArchiveIds: [],
+    Files: [new EbookFile("EPUB", new Uri("https://example.com/x.epub"), null)],
+    Origin: "https://catalog.example.com/");
+var refused = ebooks.Read(originRow, CancellationToken.None).GetAwaiter().GetResult();
+Check(refused.Result is Microsoft.AspNetCore.Mvc.ForbidResult,
+    "a non-admin asking for a caller-chosen address is refused");
+
+if (BookSaver.Folder is null)
+{
+    var unconfigured = ebooks.Save("some-archive-identifier", CancellationToken.None).GetAwaiter().GetResult();
+    Check(unconfigured.Result is Microsoft.AspNetCore.Mvc.BadRequestObjectResult bad
+          && (string?)bad.Value == "No ebook folder is set.",
+        "an unset ebook folder is named plainly instead of a generic failure");
+}
 Check(InternetArchiveCatalog.ShelfSort("date desc") == "date desc",
     "a sort the Archive supports is used as asked");
 Check(InternetArchiveCatalog.ShelfSort("nonsense") == "week desc",

@@ -156,7 +156,11 @@ public sealed record EbookReadResponse(string? ItemId, string? ItemTitle, string
 // Saving a book by its Archive identifier. The catalog supplies the title and year, so the name on
 // disk never comes from whoever asked for it, and a scan is queued so the Books library picks it up.
 [ApiController]
-[Authorize(Policy = Policies.RequiresElevation)]
+// Signed in, not necessarily elevated: which of these routes may stay open to every account is
+// decided one at a time below, because a non-admin who can see a book stub has to be able to ask
+// for its bytes (#43). What must not open is anything where the caller supplies the address the
+// bytes come from — those keep the administrator policy explicitly.
+[Authorize]
 [Route("StreamFin/Ebooks")]
 public sealed class EbooksController(BookSaver saver, BookCatalog catalog, InternetArchiveCatalog archive, ILibraryManager library, ILogger<EbooksController> logger) : ControllerBase
 {
@@ -170,6 +174,11 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
     // channel need exactly this answer and neither can call a controller, and three copies of the
     // rule would be three chances for them to disagree about what "every configured catalogue"
     // means. This action is the settings page's view of it, and nothing else.
+    //
+    // Administrator only: it is the settings page's view, and the library's own search provider
+    // already calls the catalogues directly precisely because this route was never meant to be the
+    // non-admin path (EbookSearch says so in as many words).
+    [Authorize(Policy = Policies.RequiresElevation)]
     [HttpGet("Search")]
     public async Task<ActionResult<IReadOnlyList<EbookRecord>>> Search([FromQuery] string q, CancellationToken ct, [FromQuery] int limit = 24)
     {
@@ -238,9 +247,15 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
         catch (ProviderException ex) { return (ex.Message, null); }
     }
 
+    // Open to any signed-in account: the identifier is resolved against the Archive by this
+    // server, so the caller picks a catalogue entry and never an address, a path or a file. That
+    // is the whole of the narrower policy #43 asks for, and it is why this one carries no
+    // administrator attribute while SaveUrl still does. Rate-limited because it writes bytes and
+    // queues a scan on the caller's behalf.
     [HttpPost("Save")]
     public async Task<ActionResult<EbookSaveResponse>> Save([FromQuery] string id, CancellationToken ct)
     {
+        if (!TryEnter(out var wait)) return TooManyRequests(wait);
         var (error, saved) = await SaveArchiveAsync(id, ct);
         if (error is not null) return BadRequest(error);
         return Ok(saved!.Response);
@@ -248,6 +263,11 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
 
     // The origin-carrying route, kept for the settings page and for anything that already posts
     // query parameters; Read is the one that takes a whole row.
+    //
+    // Administrator only: here the caller supplies the address, and that is exactly the shape the
+    // narrower policy must not open up (#43). The host rule inside SaveOriginAsync still applies
+    // on top of this for administrators.
+    [Authorize(Policy = Policies.RequiresElevation)]
     [HttpPost("SaveUrl")]
     public async Task<ActionResult<EbookSaveResponse>> SaveUrl([FromQuery] string url, [FromQuery] string origin, [FromQuery] string title, [FromQuery] int? year, CancellationToken ct)
     {
@@ -272,6 +292,14 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
     {
         if (book is null) return BadRequest("A book record is required.");
 
+        // An Archive row is a catalogue entry this server resolves itself, so any signed-in
+        // account may ask for it. A row whose bytes sit on a catalog's own address is the SaveUrl
+        // shape — the caller chose the address — and stays administrator-only. That distinction is
+        // the whole of the narrower policy in #43, stated where the two routes meet.
+        if (RouteFor(book) == ReadRoute.Origin && !IsAdmin) return Forbid();
+
+        if (!TryEnter(out var wait)) return TooManyRequests(wait);
+
         (string? Error, SavedBook? Saved) outcome;
         switch (RouteFor(book))
         {
@@ -292,6 +320,70 @@ public sealed class EbooksController(BookSaver saver, BookCatalog catalog, Inter
         var response = outcome.Saved.Response;
         return Ok(new EbookReadResponse(itemId, itemTitle, response.File, response.Format, response.Bytes, response.Available));
     }
+
+    // #43's other half: an item id rather than a row, so the caller supplies nothing the server
+    // has to trust. The item must be one of ours — our tag, our external id — and the record is
+    // rebuilt from that identifier against the Archive, so a crafted request cannot name a path,
+    // an address or a file. This is the route an in-library "Download to library" action calls,
+    // and it is open to any signed-in account for the same reason Save is.
+    [HttpPost("ReadItem/{itemId:guid}")]
+    public async Task<ActionResult<EbookReadResponse>> ReadItem([FromRoute] Guid itemId, CancellationToken ct)
+    {
+        var item = library.GetItemById(itemId);
+        if (item is null || item.Tags is not { } tags || !tags.Contains("Jellystream"))
+            return NotFound("That is not a book this plugin put in the library.");
+
+        // Already on disk: nothing to fetch, and the identifier a reader needs is the item's own.
+        if (!string.IsNullOrEmpty(item.Path))
+        {
+            var bytes = System.IO.File.Exists(item.Path) ? new FileInfo(item.Path).Length : 0;
+            var format = Path.GetExtension(item.Path).TrimStart('.').ToUpperInvariant();
+            return Ok(new EbookReadResponse(item.Id.ToString(), item.Name, Path.GetFileName(item.Path), format, bytes, 1));
+        }
+
+        if (string.IsNullOrWhiteSpace(item.ExternalId))
+            return BadRequest("That row carries no copy this server can download.");
+
+        if (!TryEnter(out var wait)) return TooManyRequests(wait);
+
+        var (error, saved) = await SaveArchiveAsync(item.ExternalId, ct);
+        if (error is not null || saved is null) return BadRequest(error);
+
+        var (foundId, title) = await WaitForItemAsync(saved.FullPath, ct);
+        var response = saved.Response;
+        return Ok(new EbookReadResponse(foundId, title, response.File, response.Format, response.Bytes, response.Available));
+    }
+
+    // #43's distinction, stated once: a signed-in account may ask this server to fetch a catalogue
+    // entry it resolves itself; only an administrator may ask it to fetch an address the caller
+    // chose. "Administrator" is the role Jellyfin's RequiresElevation policy checks, named here
+    // because this decision is made per request rather than per route.
+    private bool IsAdmin => HttpContext?.User?.IsInRole("Administrator") == true;
+
+    // Rate limit for the routes that write bytes. The shelves refresh on a timer and search runs
+    // per keystroke, so without a gap a client could queue downloads faster than the Archive
+    // answers. No HTTP context means a unit test, and a unit test has no session to limit — the
+    // limit belongs to real requests.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> LastTrigger = new();
+
+    private static readonly TimeSpan TriggerGap = TimeSpan.FromSeconds(5);
+
+    private bool TryEnter(out TimeSpan wait)
+    {
+        wait = TimeSpan.Zero;
+        if (HttpContext is null) return true;
+        var who = HttpContext.User?.Identity?.Name ?? string.Empty;
+        var now = DateTimeOffset.UtcNow;
+        var taken = LastTrigger.AddOrUpdate(who, now, (_, previous) =>
+            previous != DateTimeOffset.MinValue && now - previous < TriggerGap ? previous : now);
+        if (taken == now) return true;
+        wait = TriggerGap - (now - taken);
+        if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
+        return false;
+    }
+
+    private ActionResult TooManyRequests(TimeSpan wait) =>
+        StatusCode(429, $"That account just asked for a book; wait {Math.Ceiling(wait.TotalSeconds)} seconds and try again.");
 
     // Which download route a row takes. The server picks it and the caller never does, so the rule
     // lives in one place that can be stated and pinned down instead of being implied twice in a
