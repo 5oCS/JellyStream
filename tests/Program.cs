@@ -381,39 +381,33 @@ Check(FlixSource.PlayerConfig("""var Q = {"t":"a}b","ssr":{"servers":[{"ref":"r"
 Check(FlixSource.PlayAddress("""{"url":"/_stream?id=abc","type":"hls"}""") == "/_stream?id=abc", "the player API answers with the stream address");
 Check(FlixSource.PlayAddress("""{"error":"unavailable"}""") is null, "a player API that failed names no stream");
 
-Check(EmbedSources.Ids.Length == 9 && EmbedSources.Ids.Distinct().Count() == 9 && EmbedSources.Ids.All(id => EmbedSources.IsKnown(id)), "nine unique embed providers, all known");
-Check(EmbedSources.AllIds[0] == "flix" && EmbedSources.AllIds.Length == 11 && EmbedSources.AllIds.Distinct().Count() == 11, "flix leads the eleven source ids without duplicates");
+Check(EmbedSources.Ids.Length == 6 && EmbedSources.Ids.Distinct().Count() == 6 && EmbedSources.Ids.All(id => EmbedSources.IsKnown(id)), "six unique embed providers, all known");
+Check(EmbedSources.AllIds[0] == "flix" && EmbedSources.AllIds.Length == 8 && EmbedSources.AllIds.Distinct().Count() == 8, "flix leads the eight source ids without duplicates");
 Check(EmbedSources.IsKnown(DispatcharrSource.Id) && EmbedSources.AllIds[^1] == DispatcharrSource.Id && EmbedSources.LabelOf(DispatcharrSource.Id) == "Dispatcharr",
     "Dispatcharr joins the film sources at the end and is known");
 Check(!EmbedSources.IsKnown("tmdb") && !EmbedSources.IsKnown("embed.su") && !EmbedSources.IsKnown("multiembed") && !EmbedSources.IsKnown("2embed.stream"), "TMDB and stale sources are not movie sources");
-Check(VideoHealth.Label("flix") == "FlixHQ" && VideoHealth.Label("vidfast") == "VidFast" && VideoHealth.Label("2embed-cc") == "2embed.cc" && VideoHealth.Label("tmdb") == "tmdb",
+Check(VideoHealth.Label("flix") == "FlixHQ" && VideoHealth.Label("vidcore") == "VidCore" && VideoHealth.Label("2embed-cc") == "2embed.cc" && VideoHealth.Label("tmdb") == "tmdb",
     "source labels name the site users recognise");
 var tvShow = new Film(2190, FilmKind.Tv, "South Park", 1997, "", null, null, false);
-Check(EmbedSources.Providers.Single(p => p.Id == "vidfast").Url(movie, null, null).AbsoluteUri == "https://vidfast.vc/movie/1290938?autoPlay=true"
-    && EmbedSources.Providers.Single(p => p.Id == "vidfast").Url(tvShow, 3, 2).AbsoluteUri == "https://vidfast.vc/tv/2190/3/2?autoPlay=true", "VidFast URLs");
-Check(EmbedSources.Providers.Single(p => p.Id == "vidlink").Url(movie, null, null).AbsoluteUri == "https://vidlink.pro/movie/1290938"
-    && EmbedSources.Providers.Single(p => p.Id == "vidlink").Url(tvShow, 1, 1).AbsoluteUri == "https://vidlink.pro/tv/2190/1/1", "VidLink URLs");
+Check(EmbedSources.Providers.Single(p => p.Id == "vidcore").Url(movie, null, null).AbsoluteUri == "https://vidcore.org/embed/movie/1290938"
+    && EmbedSources.Providers.Single(p => p.Id == "vidcore").Url(tvShow, 3, 2).AbsoluteUri == "https://vidcore.org/embed/tv/2190/3/2", "VidCore URLs");
+Check(EmbedSources.Providers.Single(p => p.Id == "embedmaster").Url(movie, null, null).AbsoluteUri == "https://embedmaster.link/movie/1290938"
+    && EmbedSources.Providers.Single(p => p.Id == "embedmaster").Url(tvShow, 1, 1).AbsoluteUri == "https://embedmaster.link/tv/2190/1/1", "EmbedMaster URLs");
 Check(EmbedSources.Providers.Single(p => p.Id == "2embed-skin").Url(movie, null, null).AbsoluteUri == "https://www.2embed.skin/embed/1290938"
     && EmbedSources.Providers.Single(p => p.Id == "2embed-skin").Url(tvShow, 4, 7).AbsoluteUri == "https://www.2embed.skin/embedtv/2190&s=4&e=7", "2embed.skin URLs");
-Check(EmbedSources.Providers.Single(p => p.Id == "vidsrc-to").Url(movie, null, null).AbsoluteUri == "https://vidsrc.to/embed/movie/1290938"
-    && EmbedSources.Providers.Single(p => p.Id == "vidsrc-to").Url(tvShow, 1, 1).AbsoluteUri == "https://vidsrc.to/embed/tv/2190/1/1", "vidsrc.to URLs");
+Check(EmbedSources.Providers.Single(p => p.Id == "embedwave").Url(movie, null, null).AbsoluteUri == "https://embedwave.cc/embed/movie/1290938"
+    && EmbedSources.Providers.Single(p => p.Id == "embedwave").Url(tvShow, 1, 1).AbsoluteUri == "https://embedwave.cc/embed/tv/2190/1/1", "EmbedWave URLs");
 Check(EmbedSources.Providers.Single(p => p.Id == "2embed-cc").Url(movie, null, null).AbsoluteUri == "https://www.2embed.cc/embed/1290938"
     && EmbedSources.Providers.Single(p => p.Id == "2embed-cc").Url(tvShow, 6, 3).AbsoluteUri == "https://www.2embed.cc/embedtv/2190&s=6&e=3", "2embed.cc URLs");
-Check(EmbedSources.Providers.Single(p => p.Id == "nontongo").Url(movie, null, null).AbsoluteUri == "https://www.nontongo.win/embed/movie/1290938"
-    && EmbedSources.Providers.Single(p => p.Id == "nontongo").Url(tvShow, 1, 1).AbsoluteUri == "https://www.nontongo.win/embed/tv/2190/1/1", "nontongo.win URLs");
-Check(EmbedSources.Providers.Single(p => p.Id == "autoembed-co").Url(movie, null, null).AbsoluteUri == "https://autoembed.co/movie/tmdb/1290938"
-    && EmbedSources.Providers.Single(p => p.Id == "autoembed-co").Url(tvShow, 2, 9).AbsoluteUri == "https://autoembed.co/tv/tmdb/2190-2-9", "autoembed.co URLs");
 Check(EmbedSources.Providers.Single(p => p.Id == "moviesapi-to").Url(movie, null, null).AbsoluteUri == "https://moviesapi.to/movie/1290938"
     && EmbedSources.Providers.Single(p => p.Id == "moviesapi-to").Url(tvShow, 5, 4).AbsoluteUri == "https://moviesapi.to/tv/2190-5-4", "moviesapi.to URLs");
-Check(EmbedSources.Providers.Single(p => p.Id == "smashystream").Url(movie, null, null).AbsoluteUri == "https://player.smashystream.com/playere.php?tmdb=1290938"
-    && EmbedSources.Providers.Single(p => p.Id == "smashystream").Url(tvShow, 1, 2).AbsoluteUri == "https://player.smashystream.com/playere.php?tmdb=2190&season=1&episode=2", "smashystream URLs");
-Contained(() => EmbedSources.Providers.Single(p => p.Id == "vidfast").Url(tvShow, null, 1), "an episode without a season number is refused");
+Contained(() => EmbedSources.Providers.Single(p => p.Id == "vidcore").Url(tvShow, null, 1), "an episode without a season number is refused");
 Contained(() => EmbedSources.Providers.Single(p => p.Id == "2embed-cc").Url(tvShow, 2, null), "an episode without an episode number is refused");
-Check(EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["smashystream", "nope"] })[0] == "smashystream"
-    && !EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["smashystream", "nope"] }).Contains("nope")
-    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["smashystream", "nope"] })[^1] == DispatcharrSource.Id
-    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["smashystream", "nope"] }).Distinct().Count() == 11
-    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["smashystream", "nope"] }).Length == 11,
+Check(EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["2embed-cc", "nope"] })[0] == "2embed-cc"
+    && !EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["2embed-cc", "nope"] }).Contains("nope")
+    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["2embed-cc", "nope"] })[^1] == DispatcharrSource.Id
+    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["2embed-cc", "nope"] }).Distinct().Count() == 8
+    && EmbedSources.Ordered(new Configuration { FilmSourceOrder = ["2embed-cc", "nope"] }).Length == 8,
     "a saved film order keeps its head, drops unknown sources and appends the rest in table order");
 Check(EmbedSources.Ordered(null).SequenceEqual(EmbedSources.AllIds), "without a saved order the table order is used");
 Check(new Configuration().FilmSourceOrder.Length == 0 && new Configuration().FilmSourceOff.Length == 0, "no film source is ordered or switched off by default");

@@ -25,16 +25,12 @@ public sealed class EmbedSources(FlixSource flix)
 {
     public static readonly EmbedProvider[] Providers =
     [
-        new("vidfast", "VidFast", "https://vidfast.vc/movie/{0}?autoPlay=true", "https://vidfast.vc/tv/{0}/{1}/{2}?autoPlay=true"),
-        new("vidlink", "VidLink", "https://vidlink.pro/movie/{0}", "https://vidlink.pro/tv/{0}/{1}/{2}"),
         new("2embed-skin", "2embed.skin", "https://www.2embed.skin/embed/{0}", "https://www.2embed.skin/embedtv/{0}&s={1}&e={2}"),
-        new("vidsrc-to", "vidsrc.to", "https://vidsrc.to/embed/movie/{0}", "https://vidsrc.to/embed/tv/{0}/{1}/{2}"),
         new("2embed-cc", "2embed.cc", "https://www.2embed.cc/embed/{0}", "https://www.2embed.cc/embedtv/{0}&s={1}&e={2}"),
-        new("nontongo", "nontongo.win", "https://www.nontongo.win/embed/movie/{0}", "https://www.nontongo.win/embed/tv/{0}/{1}/{2}"),
-        new("autoembed-co", "autoembed.co", "https://autoembed.co/movie/tmdb/{0}", "https://autoembed.co/tv/tmdb/{0}-{1}-{2}"),
         new("moviesapi-to", "moviesapi.to", "https://moviesapi.to/movie/{0}", "https://moviesapi.to/tv/{0}-{1}-{2}"),
-        new("smashystream", "smashystream", "https://player.smashystream.com/playere.php?tmdb={0}",
-            "https://player.smashystream.com/playere.php?tmdb={0}&season={1}&episode={2}")
+        new("vidcore", "VidCore", "https://vidcore.org/embed/movie/{0}", "https://vidcore.org/embed/tv/{0}/{1}/{2}"),
+        new("embedmaster", "EmbedMaster", "https://embedmaster.link/movie/{0}", "https://embedmaster.link/tv/{0}/{1}/{2}"),
+        new("embedwave", "EmbedWave", "https://embedwave.cc/embed/movie/{0}", "https://embedwave.cc/embed/tv/{0}/{1}/{2}")
     ];
     public static readonly string[] Ids = [.. Providers.Select(p => p.Id)];
     // Dispatcharr is not an embed site — it is the operator's own server — but it joins the same
